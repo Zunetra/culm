@@ -29,7 +29,9 @@ pub enum CliError {
     #[error("the project name `{name}` must not start with a dash")]
     ProjectNameStartsWithDash { name: String },
 
-    #[error("cancelled: nothing was chosen")]
+    #[error(
+        "cancelled: nothing was written. Your answers are saved, so the same command continues from here"
+    )]
     Cancelled,
 
     #[error(

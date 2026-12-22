@@ -1,6 +1,6 @@
 // === Writing to disk
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -8,14 +8,28 @@ use super::error::ScaffoldError;
 use super::plan::CopyPlan;
 
 /// Writes a validated plan plus the merged file set into `root`.
-/// Everything is assembled and checked before this is called, so this is the only function that touches disk and it does so once.
+/// Everything is assembled and checked before this is called, so nothing is half-written because a later layer was refused.
 pub fn write(
     root: &Path,
     plan: &CopyPlan,
     merged: &BTreeMap<PathBuf, String>,
     modes: &BTreeMap<PathBuf, u32>,
 ) -> Result<(), ScaffoldError> {
+    return write_except(root, plan, merged, modes, &BTreeSet::new());
+}
+
+/// The same, leaving every path in `kept` exactly as it is on disk.
+pub fn write_except(
+    root: &Path,
+    plan: &CopyPlan,
+    merged: &BTreeMap<PathBuf, String>,
+    modes: &BTreeMap<PathBuf, u32>,
+    kept: &BTreeSet<PathBuf>,
+) -> Result<(), ScaffoldError> {
     for planned in plan.files() {
+        if kept.contains(&planned.to) {
+            continue;
+        }
         write_one(root, &planned.to, &planned.contents, planned.mode)?;
     }
     /* A merged file carries a mode only when the strategy that built it says
@@ -28,7 +42,7 @@ pub fn write(
      * outside a monorepo, say), and a file that exists only to be empty is
      * worse than one that was never generated. */
     for (path, contents) in merged {
-        if contents.is_empty() {
+        if contents.is_empty() || kept.contains(path) {
             continue;
         }
         write_one(root, path, contents, modes.get(path).copied())?;

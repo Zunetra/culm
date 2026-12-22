@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use culm::cli::{NewArgs, run_new};
+use culm::cli::{ListArgs, ListCommand, NewArgs, run_list_to, run_new};
 
 // == Helpers
 
@@ -24,6 +24,7 @@ fn args(project: &str, layers: &[&str]) -> NewArgs {
         preset: None,
         without: Vec::new(),
         yes: true,
+        dry_run: false,
         layers_dir: None,
         no_install: true,
         min_release_age: culm::install::release_age::DEFAULT_DAYS,
@@ -496,4 +497,75 @@ fn every_js_workspace_carries_the_release_age_guard() {
     report(&week, other.path());
     let written = fs::read_to_string(other.path().join("demo/pnpm-workspace.yaml")).unwrap();
     assert!(written.contains("minimumReleaseAge: 10080"), "{written}");
+}
+
+// == Looking without writing
+
+#[test]
+fn a_dry_run_shows_the_whole_plan_and_writes_nothing() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let mut args = args("demo", &["backend/axum", "runner/culm"]);
+    args.dry_run = true;
+    let report = report(&args, dir.path());
+
+    assert!(report.contains("crates/axum/Cargo.toml"), "{report}");
+    assert!(report.contains("crates/axum/culm.toml"), "{report}");
+    assert!(report.contains("cargo add"), "{report}");
+    assert!(report.contains("nothing was written"), "{report}");
+    assert!(!dir.path().join("demo").exists());
+}
+
+#[test]
+fn a_dry_run_names_every_file_a_real_run_writes() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let mut args = args("demo", &["backend/axum"]);
+    args.dry_run = true;
+    let report = report(&args, dir.path());
+
+    args.dry_run = false;
+    run_new(&args, dir.path()).expect("the scaffold runs");
+    for path in tree(&dir.path().join("demo")) {
+        let line = format!("  {}", path.display());
+        assert!(
+            report.lines().any(|shown| shown == line),
+            "{} is missing from the dry run",
+            path.display()
+        );
+    }
+}
+
+fn listed(command: ListCommand, json: bool) -> String {
+    let mut out: Vec<u8> = Vec::new();
+    run_list_to(&ListArgs { command, json }, &mut out).expect("the list prints");
+    return String::from_utf8(out).expect("the list is UTF-8");
+}
+
+#[test]
+fn layers_are_listed_as_the_ids_the_flags_take() {
+    let text = listed(ListCommand::Layers, false);
+    assert!(text.contains("  backend/axum"), "{text}");
+    assert!(text.contains("(default)"), "{text}");
+}
+
+#[test]
+fn both_lists_are_valid_json() {
+    let layers: serde_json::Value =
+        serde_json::from_str(&listed(ListCommand::Layers, true)).expect("valid JSON");
+    assert!(
+        layers
+            .as_array()
+            .expect("an array")
+            .iter()
+            .any(|layer| layer["id"] == "backend/axum")
+    );
+
+    let presets: serde_json::Value =
+        serde_json::from_str(&listed(ListCommand::Presets, true)).expect("valid JSON");
+    assert!(
+        presets
+            .as_array()
+            .expect("an array")
+            .iter()
+            .any(|preset| preset["name"] == "backend")
+    );
 }

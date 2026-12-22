@@ -7,75 +7,117 @@
  * function would need a mode flag threading that distinction through anyway. */
 
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
-use ratatui::DefaultTerminal;
-use ratatui::layout::{Constraint, Layout};
+use crossterm::event::KeyCode;
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
 
-const HELP_SINGLE: &str = "up/down or j/k to move, enter to choose, esc to cancel the wizard";
-const HELP_MULTI: &str = "up/down or j/k to move, space to toggle, enter to confirm, esc to cancel";
+use super::Screen;
+use super::modal::confirm_quit;
+use super::screen::{is_back, is_quit, next_key};
 
-/// Choose exactly one option, starting on `default`. `Ok(None)` means the
-/// user cancelled the whole wizard, not just this screen: there is no
-/// "go back" in this milestone, only "start over" or "give up entirely",
-/// since a partial answer set has nowhere else to live once the terminal
-/// this drew it in is gone.
+const HELP_SINGLE: &str = "up/down to move, enter to choose, backspace to go back, esc to quit";
+const HELP_MULTI: &str =
+    "up/down to move, space to toggle, enter to confirm, backspace to go back, esc to quit";
+
+/// How a question was left. Each way carries what was selected at the time, so nothing is lost by leaving.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Picked<T> {
+    Chosen(T),
+    Back(T),
+    Quit(T),
+}
+
+impl<T> Picked<T> {
+    pub fn map<U>(self, convert: impl FnOnce(T) -> U) -> Picked<U> {
+        return match self {
+            Self::Chosen(value) => Picked::Chosen(convert(value)),
+            Self::Back(value) => Picked::Back(convert(value)),
+            Self::Quit(value) => Picked::Quit(convert(value)),
+        };
+    }
+}
+
+/// Choose exactly one option, starting on `default`.
 pub fn pick_single(
-    terminal: &mut DefaultTerminal,
+    screen: &mut Screen,
     title: &str,
     options: &[String],
     default: usize,
-) -> Result<Option<usize>> {
+) -> Result<Picked<usize>> {
     let mut state = ListState::default();
     state.select(Some(default.min(options.len().saturating_sub(1))));
 
     loop {
-        terminal.draw(|frame| draw(frame, title, options, &mut state, &[], HELP_SINGLE))?;
+        screen.draw(|frame, area| {
+            draw(frame, area, title, options, &mut state, &[], HELP_SINGLE);
+        })?;
 
-        let Event::Key(key) = event::read()? else {
+        let Some(key) = next_key()? else {
             continue;
         };
-        if key.kind != KeyEventKind::Press {
+        let current = state.selected().unwrap_or(0);
+        if is_quit(&key) {
+            let quits = confirm_quit(screen, true, &mut |frame, area| {
+                draw(frame, area, title, options, &mut state, &[], HELP_SINGLE);
+            })?;
+            if quits {
+                return Ok(Picked::Quit(current));
+            }
             continue;
+        }
+        if is_back(&key) {
+            return Ok(Picked::Back(current));
         }
 
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => return Ok(None),
             KeyCode::Up | KeyCode::Char('k') => move_selection(&mut state, options.len(), -1),
             KeyCode::Down | KeyCode::Char('j') => move_selection(&mut state, options.len(), 1),
-            KeyCode::Enter => return Ok(state.selected()),
+            KeyCode::Enter => return Ok(Picked::Chosen(current)),
             _ => {}
         }
     }
 }
 
-/// Choose any number of options, none, or all. `checked` starts each option
-/// pre-toggled per the layer's own `default` flag, the same defaults a
-/// flag-driven run would have picked without the wizard.
+/// Choose any number of options, none, or all.
+/// `checked` starts each option ticked or not.
 pub fn pick_multi(
-    terminal: &mut DefaultTerminal,
+    screen: &mut Screen,
     title: &str,
     options: &[String],
     checked: &[bool],
-) -> Result<Option<Vec<usize>>> {
+) -> Result<Picked<Vec<usize>>> {
     let mut state = ListState::default();
     state.select(Some(0));
     let mut checked = checked.to_vec();
 
     loop {
-        terminal.draw(|frame| draw(frame, title, options, &mut state, &checked, HELP_MULTI))?;
+        screen.draw(|frame, area| {
+            draw(
+                frame, area, title, options, &mut state, &checked, HELP_MULTI,
+            );
+        })?;
 
-        let Event::Key(key) = event::read()? else {
+        let Some(key) = next_key()? else {
             continue;
         };
-        if key.kind != KeyEventKind::Press {
+        if is_quit(&key) {
+            let quits = confirm_quit(screen, true, &mut |frame, area| {
+                draw(
+                    frame, area, title, options, &mut state, &checked, HELP_MULTI,
+                );
+            })?;
+            if quits {
+                return Ok(Picked::Quit(ticked(&checked)));
+            }
             continue;
+        }
+        if is_back(&key) {
+            return Ok(Picked::Back(ticked(&checked)));
         }
 
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => return Ok(None),
             KeyCode::Up | KeyCode::Char('k') => move_selection(&mut state, options.len(), -1),
             KeyCode::Down | KeyCode::Char('j') => move_selection(&mut state, options.len(), 1),
             KeyCode::Char(' ') => {
@@ -83,18 +125,18 @@ pub fn pick_multi(
                     checked[i] = !checked[i];
                 }
             }
-            KeyCode::Enter => {
-                return Ok(Some(
-                    checked
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, &on)| on.then_some(i))
-                        .collect(),
-                ));
-            }
+            KeyCode::Enter => return Ok(Picked::Chosen(ticked(&checked))),
             _ => {}
         }
     }
+}
+
+fn ticked(checked: &[bool]) -> Vec<usize> {
+    return checked
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &on)| on.then_some(i))
+        .collect();
 }
 
 fn move_selection(state: &mut ListState, len: usize, delta: i32) {
@@ -108,13 +150,13 @@ fn move_selection(state: &mut ListState, len: usize, delta: i32) {
 
 fn draw(
     frame: &mut ratatui::Frame,
+    area: Rect,
     title: &str,
     options: &[String],
     state: &mut ListState,
     checked: &[bool],
     help: &str,
 ) {
-    let area = frame.area();
     let [list_area, help_area] =
         Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area);
 

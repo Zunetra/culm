@@ -22,7 +22,8 @@ because growing it means editing this file.
 
 ## The exact payload
 
-One event per command. Every key is always present, `null` where it
+One event per command, except that `culm list`, `culm new --dry-run`, and
+a `culm tui` demo send nothing. A `culm tui` told to create is sent as `new`. Every key is always present, `null` where it
 does not apply. This is schema 3, sent from culm 0.1.2; culm 0.1.1 sends
 schema 2, which is the same without the keys marked "schema 3" below.
 
@@ -102,7 +103,7 @@ For `culm cache`, `cache` is `{ "action": "stats" }` or `{ "action": "clear" }`.
 | `scaffold.install` | `ok`, `failed`, `skipped` (`--no-install`), or `none` (nothing to install). |
 | `scaffold.install_failed_manager` | `pnpm`, `cargo`, or `go`. Never its arguments. |
 | `scaffold.saved_preset` | Whether `--save-preset` was used. Never its name. |
-| `scaffold.cancelled_at` | The wizard screen (`shape`, `frontend`, ...) or `confirm` where the user backed out. |
+| `scaffold.cancelled_at` | The wizard screen (`shape`, `frontend`, ...) or `confirm` where the user backed out. `null` when they quit on the `culm tui` start screen. |
 | `scaffold.held_back` | Schema 3. How many packages the release age guard pinned below their newest release. `null` when no version was resolved. Never the package names. |
 | `scaffold.install_ms` | Schema 3. Wall-clock time of the install phase, `null` when none ran. |
 | `scaffold.wizard_changed` | Schema 3. Wizard screen names whose answer differed from that screen's default, `null` without the wizard. Screen names only, from a closed set. |

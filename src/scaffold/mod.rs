@@ -15,4 +15,4 @@ pub use error::ScaffoldError;
 pub use interpolate::Variables;
 pub use layout::variables;
 pub use plan::{CopyPlan, PlannedFile};
-pub use write::write;
+pub use write::{write, write_except};

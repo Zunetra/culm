@@ -186,6 +186,16 @@ is byte-for-byte determinism.
   Layer ────→ FileSet::build ──→ render() ─┘
 ```
 
+`PlannedWorkspace` (`src/cli/workspace.rs`) holds the result of both
+halves, plus the runner's config and the install commands, before anything
+is written. `culm new`, `culm new --dry-run`, and `culm tui` all show and
+write that one value, so a dry run cannot drift from a real one.
+
+`scaffold::write_except` is the same write with a set of paths to leave
+alone. It is what `culm tui` uses to add only the missing files to a folder
+that already has some. `PlannedWorkspace::check_writable` runs first, and
+refuses a symbolic link or a file where a folder belongs.
+
 ### Interpolation
 
 Templates use `{{name}}`. Whitespace inside the braces is tolerated, so

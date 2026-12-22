@@ -30,6 +30,6 @@ pub use cache::{Cache, CacheMode, Session};
 pub use config::{RunnerConfig, TaskSpec};
 pub use error::RunnerError;
 pub use graph::TaskGraph;
-pub use registration::write_root_config;
+pub use registration::{ConfigFile, root_config, write_config};
 pub use task::{Task, tasks_of};
 pub use workspace::Loaded;

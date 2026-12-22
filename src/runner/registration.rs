@@ -10,7 +10,7 @@
  * conflating them would mean neither module could be read on its own. */
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -72,33 +72,46 @@ fn apps<'a, 'b>(
         .collect()
 }
 
-/// Writes whichever root config the selected runner layer needs, or does
-/// nothing for `runner/none` and any runner this binary does not carry a
-/// real backend for. Called once, after the scaffold itself has already
-/// been written to disk, since a backend needs to see the final `app_dir`
-/// for every application before it can register one.
-pub fn write_root_config(
-    entries: &[&CatalogEntry],
-    variables: &[Variables],
-    root: &Path,
-) -> Result<()> {
+/// One generated config file: its path inside the workspace, and its text.
+pub type ConfigFile = (PathBuf, String);
+
+/// Whichever config files the selected runner layer needs, or none for
+/// `runner/none` and any runner this binary does not carry a real backend for.
+/// Built without touching disk, so a plan can name them before anything is written.
+pub fn root_config(entries: &[&CatalogEntry], variables: &[Variables]) -> Vec<ConfigFile> {
     let Some(runner) = entries
         .iter()
         .find(|entry| entry.manifest.category == Category::Runner)
     else {
-        return Ok(());
+        return Vec::new();
     };
 
-    match runner.manifest.id.as_str() {
-        "turborepo" => write_turborepo(entries, variables, root),
-        "moon" => write_moon(entries, variables, root),
-        "nx" => write_nx(entries, variables, root),
-        "culm" => write_culm(entries, variables, root),
-        _ => Ok(()),
-    }
+    return match runner.manifest.id.as_str() {
+        "turborepo" => turborepo_config(entries, variables),
+        "moon" => moon_config(entries, variables),
+        "nx" => nx_config(entries, variables),
+        "culm" => culm_config(entries, variables),
+        _ => Vec::new(),
+    };
 }
 
-fn write_turborepo(entries: &[&CatalogEntry], variables: &[Variables], root: &Path) -> Result<()> {
+/// Writes config files into the workspace at `root`.
+pub fn write_config<'a>(
+    files: impl IntoIterator<Item = &'a ConfigFile>,
+    root: &Path,
+) -> Result<()> {
+    for (relative, contents) in files {
+        let path = root.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("cannot create {}", parent.display()))?;
+        }
+        fs::write(&path, contents).with_context(|| format!("cannot write {}", path.display()))?;
+    }
+    return Ok(());
+}
+
+fn turborepo_config(entries: &[&CatalogEntry], variables: &[Variables]) -> Vec<ConfigFile> {
     let apps: Vec<TurboApp> = apps(entries, variables)
         .into_iter()
         .map(|(entry, vars)| TurboApp {
@@ -111,11 +124,10 @@ fn write_turborepo(entries: &[&CatalogEntry], variables: &[Variables], root: &Pa
         .collect();
 
     let doc = generate_turbo(&apps, &root_tasks(entries));
-    let path = root.join("turbo.json");
-    fs::write(&path, doc).with_context(|| format!("cannot write {}", path.display()))
+    return vec![(PathBuf::from("turbo.json"), doc)];
 }
 
-fn write_moon(entries: &[&CatalogEntry], variables: &[Variables], root: &Path) -> Result<()> {
+fn moon_config(entries: &[&CatalogEntry], variables: &[Variables]) -> Vec<ConfigFile> {
     let moon_apps: Vec<MoonApp> = apps(entries, variables)
         .into_iter()
         .map(|(entry, vars)| MoonApp {
@@ -141,29 +153,24 @@ fn write_moon(entries: &[&CatalogEntry], variables: &[Variables], root: &Path) -
         })
         .collect();
 
-    let workspace_dir = root.join(".moon");
-    fs::create_dir_all(&workspace_dir)
-        .with_context(|| format!("cannot create {}", workspace_dir.display()))?;
-    let workspace_path = workspace_dir.join("workspace.yml");
-    fs::write(&workspace_path, generate_workspace(&moon_apps))
-        .with_context(|| format!("cannot write {}", workspace_path.display()))?;
-
+    let mut files = vec![(
+        Path::new(".moon").join("workspace.yml"),
+        generate_workspace(&moon_apps),
+    )];
     for app in &moon_apps {
-        let project_dir = root.join(&app.app_dir);
-        fs::create_dir_all(&project_dir)
-            .with_context(|| format!("cannot create {}", project_dir.display()))?;
-        let project_path = project_dir.join("moon.yml");
-        fs::write(&project_path, generate_project(app))
-            .with_context(|| format!("cannot write {}", project_path.display()))?;
+        files.push((
+            Path::new(&app.app_dir).join("moon.yml"),
+            generate_project(app),
+        ));
     }
-
-    Ok(())
+    return files;
 }
 
-fn write_culm(entries: &[&CatalogEntry], variables: &[Variables], root: &Path) -> Result<()> {
-    let path = root.join("culm.toml");
-    fs::write(&path, culm_toml::generate_root(&root_tasks(entries)))
-        .with_context(|| format!("cannot write {}", path.display()))?;
+fn culm_config(entries: &[&CatalogEntry], variables: &[Variables]) -> Vec<ConfigFile> {
+    let mut files = vec![(
+        PathBuf::from("culm.toml"),
+        culm_toml::generate_root(&root_tasks(entries)),
+    )];
 
     for (entry, vars) in apps(entries, variables) {
         let requires = |toolchain: &str| entry.manifest.requires.iter().any(|id| id == toolchain);
@@ -197,17 +204,15 @@ fn write_culm(entries: &[&CatalogEntry], variables: &[Variables], root: &Path) -
             toolchain,
         };
 
-        let project_dir = root.join(&app.app_dir);
-        fs::create_dir_all(&project_dir)
-            .with_context(|| format!("cannot create {}", project_dir.display()))?;
-        let project_path = project_dir.join("culm.toml");
-        fs::write(&project_path, culm_toml::generate_project(&app))
-            .with_context(|| format!("cannot write {}", project_path.display()))?;
+        files.push((
+            Path::new(&app.app_dir).join("culm.toml"),
+            culm_toml::generate_project(&app),
+        ));
     }
-    Ok(())
+    return files;
 }
 
-fn write_nx(entries: &[&CatalogEntry], variables: &[Variables], root: &Path) -> Result<()> {
+fn nx_config(entries: &[&CatalogEntry], variables: &[Variables]) -> Vec<ConfigFile> {
     let nx_apps: Vec<NxApp> = apps(entries, variables)
         .into_iter()
         .map(|(entry, vars)| NxApp {
@@ -217,8 +222,7 @@ fn write_nx(entries: &[&CatalogEntry], variables: &[Variables], root: &Path) -> 
         .collect();
 
     let doc = generate_nx(&nx_apps);
-    let path = root.join("nx.json");
-    fs::write(&path, doc).with_context(|| format!("cannot write {}", path.display()))
+    return vec![(PathBuf::from("nx.json"), doc)];
 }
 
 // === Tests
@@ -227,7 +231,14 @@ fn write_nx(entries: &[&CatalogEntry], variables: &[Variables], root: &Path) -> 
 mod tests {
     use super::*;
     use crate::layer::{LayerSource, Manifest};
-    use std::path::PathBuf;
+
+    fn write_root_config(
+        entries: &[&CatalogEntry],
+        variables: &[Variables],
+        root: &Path,
+    ) -> Result<()> {
+        return write_config(&root_config(entries, variables), root);
+    }
 
     fn entry(source: &str) -> CatalogEntry {
         CatalogEntry {

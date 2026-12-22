@@ -117,6 +117,10 @@ Everything here is implemented in `src/` and covered by tests.
   `monorepo` shapes.
 - **Three ways to choose**: an interactive wizard, presets (built in, a
   local file, or a git URL), or `--layer` flags for scripts and CI.
+- **Look before you write**: type `culm` for a full-screen demo that
+  writes nothing, or add `--dry-run` to `culm new`.
+- **Stop halfway and come back**: quitting saves your answers, and the
+  same project offers to continue from them.
 - **The selection is checked before anything happens.** Each category
   has rules that depend on the shape, and a contradiction (a frontend in
   a `tooling-only` workspace) is an error, not a half-built repository.
@@ -334,7 +338,34 @@ Node one), and is skipped when you picked no app.
 | `↑` / `↓` (or `k` / `j`) | Move |
 | `Space` | Tick or untick, on screens where you can choose several |
 | `Enter` | Confirm this screen |
-| `Esc` or `q` | Cancel. Nothing is written |
+| `Backspace` | Go back one question. Your answers are kept |
+| `Esc`, `q`, or `Ctrl+C` | Asks before quitting: `c` cancels, `s` saves your answers and quits. You can also click. Nothing is written |
+
+The wizard opens with a short intro. Any key skips it.
+
+Quit halfway and your answers are saved in culm's own data folder, not in
+your project. Start the same project again to continue or start over.
+
+**Just looking?** Type `culm`. After the intro it asks for a project name
+and whether to run a demo (the default) or create the project for real,
+then asks the same questions and shows every layer, file, and install
+command on a review screen. A demo writes nothing, and ends by printing
+the `culm new` command for your answers.
+
+```bash
+culm                     # the start screen, a demo unless you choose to create
+culm tui my-app --yes    # straight to the questions, writes after the review
+```
+
+If you create into a folder that already has files, culm asks whether to:
+
+- choose another name (the default),
+- add missing files only, keeping every existing file, or
+- replace culm's files. The review marks each one `REPLACE`, and nothing
+  else in the folder is touched.
+
+Installs can still edit manifests such as `package.json` and `Cargo.toml`.
+`culm new` always refuses a folder that is not empty.
 
 **Option B, a preset:**
 
@@ -562,6 +593,8 @@ Run any command with `--help` for the full text.
 | Command | What it does |
 | --- | --- |
 | `culm new <PROJECT>` | Scaffold a workspace into `./<PROJECT>`. Refuses a folder that exists and is not empty |
+| `culm` / `culm tui [PROJECT]` | The same scaffold, full screen. A demo unless you choose to create. Without a terminal, bare `culm` prints the help and exits `2` |
+| `culm list layers` / `culm list presets` | What `--layer` and `--preset` accept. Add `--json` for scripts |
 | `culm run [TASK]` | Run a task and everything it `depends_on`, using the cache |
 | `culm graph` | Print the task graph |
 | `culm cache stats` / `culm cache clear` | Inspect or empty the local cache |
@@ -582,6 +615,7 @@ Run any command with `--help` for the full text.
 | `--preset <NAME>` | Start from a preset. Any `--layer` given as well is added on top |
 | `--without <ID>` | Drop a layer that would otherwise arrive as a default |
 | `--yes` | Skip the confirmation. Required when there is no terminal |
+| `--dry-run` | Print every file and install command, write nothing |
 | `--no-install` | Write files, print install commands instead of running them |
 | `--min-release-age <DAYS>` | Never install a release younger than this. Default `3`, `0` turns it off |
 | `--save-preset <NAME>` | Save the resolved selection as `<NAME>.toml` in the current directory |
@@ -598,6 +632,16 @@ Run any command with `--help` for the full text.
 
 A remote preset is only ever a list of layer names. No file or script is
 downloaded into your workspace from it.
+
+### `culm tui`
+
+| Flag | Meaning |
+| --- | --- |
+| `[PROJECT]` | The project name. Asked for on the start screen when left out |
+| `--yes` | Create for real, once you confirm the review screen. In `culm new` the same flag skips the question; here it allows writing |
+| `--dry-run` | Write nothing, and do not offer to |
+| `--no-install` | When creating, write files and print the install commands instead of running them |
+| `--min-release-age <DAYS>` | The same as in `culm new` |
 
 ### `culm run`
 
@@ -702,7 +746,7 @@ CI=true
 # Send telemetry to another receiver, for testing one.
 CULM_TELEMETRY_ENDPOINT=http://localhost:8787/events
 
-# Hide the start-up banner. NO_COLOR does the same, whatever its value,
+# Hide the start-up banner and the animated intro. NO_COLOR does the same, whatever its value,
 # and the banner is always hidden when output is piped.
 CULM_NO_BANNER=1
 NO_COLOR=1
@@ -726,7 +770,7 @@ by more than half a second, and a failed send is silent.
 ```mermaid
 flowchart LR
     subgraph Bin["culm binary"]
-        MAIN[main.rs] --> CLI[cli<br/>new · run · graph · cache]
+        MAIN[main.rs] --> CLI[cli<br/>new · tui · list · run · graph · cache]
     end
     CLI --> WIZ[wizard<br/>ratatui prompts]
     CLI --> PRE[preset<br/>name · file · git URL]
@@ -763,11 +807,11 @@ How the merge engine and scaffold pipeline work inside:
 ```
 culm/
 ├── src/
-│   ├── main.rs                    # Binary entry point: new, run, cache, graph
+│   ├── main.rs                    # Binary entry point: new, tui, list, run, cache, graph
 │   ├── lib.rs                     # Crate root, forbids unsafe, declares the modules
 │   ├── banner.rs                  # Terminal banner, silenced by NO_COLOR or CULM_NO_BANNER
 │   ├── cli/                       # One file per command, each callable from a test
-│   ├── wizard/                    # The ratatui prompts
+│   ├── wizard/                    # The intro, the ratatui prompts, and the review screen
 │   ├── preset/                    # First-party, file, and git URL presets
 │   ├── layer/                     # The layer format: catalog, resolve, validate
 │   ├── merge/                     # The merge engine, one file per strategy
@@ -833,6 +877,9 @@ These catch people out. The reasons are in
   memory first, and a failure leaves your disk untouched.
 - **A layer cannot write outside the workspace.** Absolute paths and
   `..` are refused, with no flag to allow them.
+- **Existing files are only replaced when you ask.** `culm new` refuses a
+  folder with files in it. `culm tui` offers to, marks each file it would
+  replace, and never deletes anything or writes through a symbolic link.
 - **Only toolchains and default quality layers are added for you.**
   culm adds `node-pnpm` for a Next.js app and `clippy` for a Rust one,
   but will never pick your framework or database.
@@ -862,6 +909,7 @@ Use whichever column you prefer; they run the same thing.
 | `cargo build` | `pnpm build` | Build the library and the `culm` binary |
 | `cargo build --release` | `pnpm build:release` | Optimised build into `target/release/culm` |
 | `cargo culm <args>` | `pnpm start <args>` | Run culm from source, e.g. `cargo culm new demo --preset backend --yes` |
+| `cargo tui` | `pnpm start tui` | The full-screen demo, writes nothing. `cargo tui my-app --yes` is the real one |
 | `cargo check --all-targets` | `pnpm check` | Fast type check, including tests |
 | `cargo test` | `pnpm test` | Every unit and integration test |
 | `cargo lint` | `pnpm lint` | **The gate:** `cargo clippy --all-targets -- -D warnings` |
@@ -909,6 +957,34 @@ cd /tmp
 
 The full guide to writing a layer, with a worked example, is in
 [docs/LAYERS.md](docs/LAYERS.md#-authoring-a-layer).
+
+### Trying the full-screen flow by hand
+
+The tests cover the keys, the saved answers, and what is written. Whether
+it looks and feels right needs a real terminal, at least 43 columns by 23
+rows for the intro to play. Work in a scratch folder so nothing lands in
+this repository:
+
+```bash
+cargo build
+mkdir -p /tmp/culm-try && cd /tmp/culm-try
+~/path/to/culm/target/debug/culm
+```
+
+| Do this | Expect |
+| --- | --- |
+| Wait for the intro, then press any key | The start screen, with `Demo, write nothing` selected |
+| Press `Enter` twice, answer two questions, press `Esc` | The "Quit culm?" box, with Cancel selected |
+| Press `c`, then reopen it and click Cancel, then reopen it and press `Esc` | Each one closes the box and keeps your answers |
+| Reopen it, press `s` or click Save and quit | "Your answers are saved", and no `my-app` folder |
+| Run `culm` again with the same name | An offer to continue where you left off |
+| Finish the demo | The matching `culm new` command, and still no folder |
+| Run it with `tui my-app --yes --no-install` and confirm the review | `my-app` is written, and the install commands are printed |
+| Run that same command again | A choice of another name, missing files only, or replacing |
+| Choose to replace | The review marks existing files `REPLACE` |
+| Run `culm \| cat` | The help text, and no screen |
+
+Delete `/tmp/culm-try` when you are done.
 
 ### Test layout
 
@@ -1153,7 +1229,8 @@ installing Rust. If it still fails, add
 #### `error: .../my-app already exists and is not empty`
 
 `culm new` never writes into a folder that has files in it. Pick another
-name, or delete the folder first.
+name, or run `culm tui my-app --yes`, which offers to add only the missing
+files or to replace the ones culm generates.
 
 #### `Write this workspace? [y/N] Nothing was written.`
 

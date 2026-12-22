@@ -4,6 +4,7 @@
  * deliberately last: flags have to work anyway, they are what CI uses, and a
  * tool whose only entry point is a set of prompts cannot be scripted. */
 
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -11,13 +12,15 @@ use anyhow::{Context, Result};
 use clap::Args;
 
 use crate::cli::CliError;
+use crate::cli::workspace::PlannedWorkspace;
 use crate::install;
-use crate::layer::{Catalog, CatalogEntry, Category, LayerSource, Manifest, resolve};
-use crate::merge::{FileSet, LayerId};
+use crate::layer::{Catalog, CatalogEntry, Category, resolve};
+use crate::merge::LayerId;
 use crate::preset;
 use crate::runner;
-use crate::scaffold::{self, CopyPlan, Variables, write};
+use crate::scaffold::write_except;
 use crate::telemetry::{ErrorKind, Install, Scaffold, SelectedVia};
+use crate::wizard;
 
 #[derive(Debug, Args)]
 pub struct NewArgs {
@@ -40,6 +43,10 @@ pub struct NewArgs {
     /// Skip the confirmation prompt. This is what CI uses.
     #[arg(long)]
     pub yes: bool,
+
+    /// Print the whole plan, every file and every install command, and write nothing.
+    #[arg(long)]
+    pub dry_run: bool,
 
     /// Read layers from this directory instead of the ones compiled into the binary.
     /// For authoring layers and for the tests. A release scaffolds from what shipped.
@@ -71,6 +78,8 @@ pub struct NewReport {
     pub stage: ErrorKind,
     /// The user backed out, in the wizard or at the confirmation prompt.
     pub cancelled: bool,
+    /// A `culm tui` run that was only ever going to show, never write.
+    pub demo: bool,
 }
 
 /// Scaffolds a new workspace into `parent/<project>`.
@@ -88,14 +97,16 @@ pub fn run_new(args: &NewArgs, parent: &Path) -> Result<()> {
 /// landed on disk. The `--no-install` plan is the case that matters: its whole
 /// output is the report.
 pub fn run_new_to(args: &NewArgs, parent: &Path, out: &mut impl Write) -> Result<()> {
-    run_new_reporting(args, parent, out, &mut NewReport::default())
+    run_new_reporting(args, parent, false, out, &mut NewReport::default())
 }
 
 /// The same run, also filling `report` for telemetry.
 /// Only `main.rs` reads the report; tests go through `run_new_to`.
+/// `interactive` allows the wizard, and is the caller's to decide: a test run from a terminal has one too.
 pub fn run_new_reporting(
     args: &NewArgs,
     parent: &Path,
+    interactive: bool,
     out: &mut impl Write,
     report: &mut NewReport,
 ) -> Result<()> {
@@ -108,12 +119,43 @@ pub fn run_new_reporting(
         None => Catalog::embedded().context("the compiled-in layer catalog is unreadable")?,
     };
 
-    let chosen = chosen_layers(args, &catalog, report)?;
+    let root = parent.join(project);
+    let (chosen, unticked) = chosen_layers(args, &catalog, &root, interactive, report)?;
     report.scaffold.layers = first_party(chosen.iter().map(LayerId::to_string));
 
+    let mut opt_outs = ids(&args.without);
+    opt_outs.extend(unticked);
+    let entries = resolve_selection(&catalog, &chosen, &opt_outs, report)?;
+    check_destination(&root)?;
+
+    report.stage = ErrorKind::Merge;
+    let workspace = PlannedWorkspace::assemble(entries, project)?;
+    summarise(out, &workspace, &root)?;
+
+    if args.dry_run {
+        print_dry_run(out, &workspace)?;
+        return Ok(());
+    }
+
+    if !args.yes && !confirmed(out)? {
+        report.cancelled = true;
+        report.scaffold.cancelled_at = Some("confirm".to_owned());
+        writeln!(out, "Nothing was written.")?;
+        return Ok(());
+    }
+
+    return write_workspace(&workspace, args, parent, &BTreeSet::new(), out, report);
+}
+
+/// Resolves a selection, recording what it became in `report`.
+pub(super) fn resolve_selection<'c>(
+    catalog: &'c Catalog,
+    chosen: &[LayerId],
+    opt_outs: &[LayerId],
+    report: &mut NewReport,
+) -> Result<Vec<&'c CatalogEntry>> {
     report.stage = ErrorKind::Resolve;
-    let opt_outs = ids(&args.without);
-    let entries = resolve(&catalog, &chosen, &opt_outs)?;
+    let entries = resolve(catalog, chosen, opt_outs)?;
     report.scaffold.layers = first_party(
         entries
             .iter()
@@ -123,90 +165,46 @@ pub fn run_new_reporting(
         .iter()
         .find(|entry| entry.manifest.category == Category::Shape)
         .map(|entry| entry.manifest.id.clone());
+    return Ok(entries);
+}
 
+/// Writes a planned workspace into `parent/<project>` and installs its dependencies.
+/// The one path that touches disk, whichever command confirmed the plan.
+/// Paths in `kept` are left exactly as they are, except by the package managers.
+pub(super) fn write_workspace(
+    workspace: &PlannedWorkspace<'_>,
+    args: &NewArgs,
+    parent: &Path,
+    kept: &BTreeSet<PathBuf>,
+    out: &mut impl Write,
+    report: &mut NewReport,
+) -> Result<()> {
+    let project = project_name(&args.project)?;
     let root = parent.join(project);
-    check_destination(&root)?;
-
-    /* Everything is assembled and validated before anything touches disk, so a
-     * refusal leaves no half-written directory behind.
-     *
-     * The layout is settled before a single manifest is used, because how many
-     * applications the selection holds decides each one's directory and script
-     * names. Interpolating the manifest rather than the output is what lets a
-     * merge value carry a placeholder: substitution happens per layer, before
-     * anything is merged, so two layers still contribute distinct values where
-     * they should and identical ones where they should. */
-    let variables = scaffold::variables(&entries, project);
-    let manifests = entries
-        .iter()
-        .zip(&variables)
-        .map(|(entry, vars)| entry.interpolated(vars))
-        .collect::<Result<Vec<Manifest>, _>>()?;
-
-    report.stage = ErrorKind::Merge;
-    let layers = manifests
-        .iter()
-        .map(Manifest::to_layer)
-        .collect::<Result<Vec<_>, _>>()?;
-    let file_set = FileSet::build(&layers)?;
-    let modes = file_set.modes();
-    let merged = file_set.render();
-
-    let planned: Vec<(&Manifest, &LayerSource, &Variables)> = manifests
-        .iter()
-        .zip(entries.iter())
-        .zip(&variables)
-        .map(|((manifest, entry), vars)| (manifest, &entry.source, vars))
-        .collect();
-    let plan = CopyPlan::build(planned)?;
-
-    /* Interpolated, not the raw `entries`: a placeholder in a `[[files]] to`
-     * path (`{{app_dir}}/go.mod`) is real text only after substitution, and
-     * `install::plan` reads that path to find where a `go get`/`cargo add`
-     * belongs. This never surfaced before `backend/go-chi`, because every
-     * Rust layer's `Cargo.toml` path is a literal `crates/<id>/` rather than
-     * a templated one. */
-    let interpolated_entries: Vec<CatalogEntry> = entries
-        .iter()
-        .zip(&manifests)
-        .map(|(entry, manifest)| CatalogEntry {
-            manifest: manifest.clone(),
-            source: entry.source.clone(),
-        })
-        .collect();
-    let installs = install::plan(&interpolated_entries.iter().collect::<Vec<_>>())?;
-
-    /* A merge that rendered to nothing is never written (see scaffold::write),
-     * so it does not belong in "N files merged" either. */
-    let written_merges = merged
-        .values()
-        .filter(|contents| !contents.is_empty())
-        .count();
-    summarise(out, &entries, plan.len(), written_merges, &root)?;
-
-    if !args.yes && !confirmed(out)? {
-        report.cancelled = true;
-        report.scaffold.cancelled_at = Some("confirm".to_owned());
-        writeln!(out, "Nothing was written.")?;
-        return Ok(());
-    }
 
     report.stage = ErrorKind::Write;
-    write(&root, &plan, &merged, &modes)?;
-    set_pnpm_release_age(&root, args.min_release_age)?;
-
-    /* After the scaffold itself, never before: a backend needs to see each
-     * application's final `app_dir`, which is only known once the layout in
-     * `variables` above has already been decided. Decision 3's own reason
-     * these backends exist at all: `none` must stay a legitimate answer, so
-     * a selection without a real backend writes nothing here. */
-    runner::write_root_config(&entries, &variables, &root)?;
+    write_except(
+        &root,
+        &workspace.plan,
+        &workspace.merged,
+        &workspace.modes,
+        kept,
+    )?;
+    if !kept.contains(Path::new("pnpm-workspace.yaml")) {
+        set_pnpm_release_age(&root, args.min_release_age)?;
+    }
+    let runner_config = workspace
+        .runner_config
+        .iter()
+        .filter(|(path, _)| !kept.contains(path));
+    runner::write_config(runner_config, &root)?;
+    wizard::draft::forget(&root);
 
     writeln!(out, "\nScaffolded {} into {}", project, root.display())?;
-    finish_installs(out, &installs, &root, args, report)?;
+    finish_installs(out, &workspace.installs, &root, args, report)?;
 
-    if selected_runner_id(&entries) == Some("turborepo") {
-        if args.no_install {
+    if workspace.runner_id() == Some("turborepo") {
+        if args.no_install || kept.contains(Path::new("package.json")) {
             writeln!(
                 out,
                 "\nTurborepo needs a `packageManager` field pinned in package.json.\n\
@@ -219,17 +217,29 @@ pub fn run_new_reporting(
     }
 
     if let Some(name) = &args.save_preset {
-        let layers = entries
-            .iter()
-            .map(|entry| entry.manifest.qualified_id().to_string())
-            .collect();
         report.stage = ErrorKind::Write;
-        let saved = save_preset(name, layers, parent)?;
+        let saved = save_preset(name, workspace.layer_ids(), parent)?;
         report.scaffold.saved_preset = true;
         writeln!(out, "\nSaved this selection as {}", saved.display())?;
     }
 
-    Ok(())
+    return Ok(());
+}
+
+/// The part of the plan the ordinary summary only counts, and the promise that none of it happened.
+fn print_dry_run(out: &mut impl Write, workspace: &PlannedWorkspace<'_>) -> io::Result<()> {
+    writeln!(out, "\nFiles:")?;
+    for path in workspace.paths() {
+        writeln!(out, "  {}", path.display())?;
+    }
+    if !workspace.installs.is_empty() {
+        writeln!(out, "\nInstalls:")?;
+        for line in workspace.install_lines() {
+            writeln!(out, "  {}", line)?;
+        }
+    }
+    writeln!(out, "\nDry run: nothing was written.")?;
+    return Ok(());
 }
 
 /// Writes the resolved selection out as a preset, for a later `culm new
@@ -374,7 +384,7 @@ fn set_pnpm_release_age(root: &Path, days: u64) -> Result<()> {
 
 /// Rejects a project name that is not a single, plain directory segment.
 /// The name becomes a path component and a template variable, so a separator or a `..` in it is a way to write outside the directory the user named.
-fn project_name(raw: &str) -> Result<&str> {
+pub(super) fn project_name(raw: &str) -> Result<&str> {
     let name = raw.trim();
     if name.is_empty() {
         return Err(CliError::ProjectNameEmpty.into());
@@ -400,17 +410,6 @@ fn project_name(raw: &str) -> Result<&str> {
     Ok(name)
 }
 
-/// The bare id of whichever `runner/*` layer this selection carries, or
-/// `None` when for some reason it carries none (never happens for a real
-/// selection, since `Category::Runner` is `ExactlyOne`, but `resolve` is
-/// what enforces that, not this function).
-fn selected_runner_id<'a>(entries: &'a [&CatalogEntry]) -> Option<&'a str> {
-    entries
-        .iter()
-        .find(|entry| entry.manifest.category == Category::Runner)
-        .map(|entry| entry.manifest.id.as_str())
-}
-
 fn ids(raw: &[String]) -> Vec<LayerId> {
     raw.iter().map(LayerId::new).collect()
 }
@@ -423,17 +422,18 @@ fn ids(raw: &[String]) -> Vec<LayerId> {
 /// preset extends it; a layer the preset already names is not repeated, and a
 /// clash such as a second shape is left to validation to report by name.
 ///
-/// The wizard is the fallback when neither is given, and only when both
-/// stdin and stdout are real terminals: a script that forgot `--layer` gets
-/// the same clear error it always has, never a hang waiting for keystrokes
-/// nothing will send. This is also what keeps `cargo test` from ever
-/// launching it, the same way `banner::print` never draws under a test
-/// harness.
+/// The wizard is the fallback when neither is given, and only when
+/// `interactive`: a script that forgot `--layer` gets the same clear error it
+/// always has, never a hang waiting for keystrokes nothing will send.
+///
+/// The second list is the defaults unticked in the wizard, to be opted out of.
 fn chosen_layers(
     args: &NewArgs,
     catalog: &Catalog,
+    root: &Path,
+    interactive: bool,
     report: &mut NewReport,
-) -> Result<Vec<LayerId>> {
+) -> Result<(Vec<LayerId>, Vec<LayerId>)> {
     match (&args.preset, args.layers.is_empty()) {
         (Some(source), _) => {
             report.scaffold.selected_via = Some(SelectedVia::Preset);
@@ -444,23 +444,32 @@ fn chosen_layers(
                     chosen.push(extra);
                 }
             }
-            Ok(chosen)
+            Ok((chosen, Vec::new()))
         }
         (None, false) => {
             report.scaffold.selected_via = Some(SelectedVia::Flags);
-            Ok(ids(&args.layers))
+            Ok((ids(&args.layers), Vec::new()))
         }
-        (None, true) if is_interactive() => {
+        (None, true) if interactive => {
             report.scaffold.selected_via = Some(SelectedVia::Wizard);
-            match crate::wizard::run(catalog)? {
-                crate::wizard::Outcome::Chosen { layers, changed } => {
+            /* Before the first question, so nobody answers them all to be refused. */
+            check_destination(root)?;
+            match wizard::run(catalog, root)? {
+                wizard::Outcome::Chosen {
+                    layers,
+                    without,
+                    changed,
+                } => {
                     report.scaffold.wizard_changed = Some(changed);
-                    Ok(ids(&layers))
+                    Ok((ids(&layers), ids(&without)))
                 }
-                crate::wizard::Outcome::Cancelled(step) => {
+                wizard::Outcome::Cancelled(step) => {
                     report.cancelled = true;
                     report.scaffold.cancelled_at = Some(step.to_string());
                     Err(CliError::Cancelled.into())
+                }
+                wizard::Outcome::Back => {
+                    unreachable!("`wizard::run` has nothing before it to go back to")
                 }
             }
         }
@@ -468,7 +477,8 @@ fn chosen_layers(
     }
 }
 
-fn is_interactive() -> bool {
+/// Whether a person is there to answer: both ends are a real terminal.
+pub fn is_interactive() -> bool {
     use std::io::IsTerminal;
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
@@ -530,7 +540,7 @@ fn first_party(ids: impl IntoIterator<Item = String>) -> Vec<String> {
 
 /// Refuses anything that would scaffold on top of existing work.
 /// An empty directory is fine, because creating one and then running culm in it is a reasonable thing to have done.
-fn check_destination(root: &Path) -> Result<()> {
+pub(super) fn check_destination(root: &Path) -> Result<()> {
     if !root.exists() {
         return Ok(());
     }
@@ -554,18 +564,21 @@ fn check_destination(root: &Path) -> Result<()> {
 
 fn summarise(
     out: &mut impl Write,
-    entries: &[&CatalogEntry],
-    copied: usize,
-    merged: usize,
+    workspace: &PlannedWorkspace<'_>,
     root: &Path,
 ) -> io::Result<()> {
     writeln!(out, "Scaffolding into {}", root.display())?;
-    writeln!(out, "\n{} layers:", entries.len())?;
-    for entry in entries {
-        writeln!(out, "  {}", entry.manifest.qualified_id())?;
+    writeln!(out, "\n{} layers:", workspace.entries.len())?;
+    for id in workspace.layer_ids() {
+        writeln!(out, "  {}", id)?;
     }
-    writeln!(out, "\n{copied} files copied, {merged} files merged")?;
-    Ok(())
+    writeln!(
+        out,
+        "\n{} files copied, {} files merged",
+        workspace.plan.len(),
+        workspace.merged_count()
+    )?;
+    return Ok(());
 }
 
 /// Asks before writing, using plain stdio.

@@ -30,7 +30,7 @@
     "node": ">=24",
     "pnpm": ">=10"
   },
-  "packageManager": "pnpm@12.16.1",
+  "packageManager": "pnpm@12.30.1",
   "directories": {
     "doc": "docs",
     "test": "tests"

@@ -117,6 +117,24 @@ toolchain an app already chosen brings, and is skipped when none fits. Two rules
 and the resolved plan is printed and confirmed before anything is
 written (`--yes` skips it).
 
+`culm tui [name]`, which bare `culm` opens on a terminal, is the same
+wizard between a start screen (name, demo or create) and a review screen in
+place of the `[y/N]` prompt. It is a demo unless `--yes` or the start
+screen says create, and a demo ends by printing the equivalent `culm new`
+command. Both open with an intro (`src/wizard/splash.rs`) that waits for a
+key and is skipped under `NO_COLOR`, `CULM_NO_BANNER`, or on a terminal too
+small for it.
+
+- **Quitting is confirmed and saves.** Answers go to
+  `<data dir>/culm/drafts/`, keyed by the project's full path, and are
+  dropped once the workspace is written. Esc in the box cancels it.
+- **An unticked default stays out**, passed on as an opt-out.
+- **A folder with files in it** is refused by `culm new`. `culm tui` offers
+  another name, adding only what is missing, or replacing what culm
+  generates. It never deletes, never writes through a symbolic link, checks
+  every path before the first write, and stops if the folder changed during
+  the review.
+
 ### 2.5 Presets
 
 A preset is a name, a description, and a list of qualified layer ids, in
@@ -380,6 +398,8 @@ byte check.
   presets (first-party, file, git URL) extendable with `--layer`,
   `--save-preset`, installs for pnpm, cargo, and go, and the release age
   guard (section 2.6).
+- `culm tui`, `culm new --dry-run`, and `culm list layers|presets`
+  (section 2.4). The first two share one planner, `src/cli/workspace.rs`.
 - Runner backend config for Nx, Turborepo, Moon, and culm, written by
   `culm new`.
 - Telemetry, schema 3, Rust side and receiver code (decision 9 amended
@@ -417,6 +437,11 @@ byte check.
 
 **Scaffolder**
 
+- `editor/vim` and `editor/nvim` layers carrying the owner's own setup, so
+  choosing either in the wizard brings it along. Requested 2026-12-22; not
+  scheduled. To settle first: whether the setup lands in the workspace, as
+  every layer does today, or in the user's home configuration, which culm
+  has never written to.
 - JVM, then C/C++ layers (decision 7). Large; not scheduled.
   `src/install/maven_central.rs` is the start of the JVM install path.
 

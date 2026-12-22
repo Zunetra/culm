@@ -1,3 +1,4 @@
 [alias]
 culm = "run --quiet --"
+tui = "run --quiet -- tui"
 lint = "clippy --all-targets -- -D warnings"
