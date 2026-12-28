@@ -499,6 +499,20 @@ the tree.
 generation and the data-layer question, both called out as not started
 in this log's previous entry, are both done now too.
 
+**24. A workspace records its own layers in `.culm/workspace.toml`.**
+Decided 2026-12-28, for `culm add`
+([DESIGN.md](DESIGN.md) section 2.9). Written by `culm new`, committed with
+the project, and kept apart from `culm.toml`, which belongs to the runner.
+Nothing needs it to build or run, so decision 3 holds: deleting it costs
+`culm add` its starting point and nothing else.
+
+**25. `shape/monorepo` always puts an application in `src/<id>/`, even when
+it holds only one.** Decided 2026-12-28. The layout used to follow the
+number of applications alone, so a monorepo that started with one
+JavaScript application gave it all of `src/` and left no safe place for a
+second. A monorepo is chosen in order to grow. New workspaces only;
+`single-app` is unchanged. Not built yet.
+
 ### Open
 
 Not yet decided. Do not treat silence as agreement.
@@ -815,12 +829,12 @@ upstream, which would make a red run mean nothing.
   run this layer's own scripts. Prisma 7 also dropped `datasource.url` from
   `schema.prisma` in favour of `prisma.config.ts`, which the layer now ships.
   Lift the cap once a stable (non-`rc`) 8.x CLI ships.
-- **A stock pnpm 11 install blocks `esbuild`'s postinstall script by
-  default** (`ERR_PNPM_IGNORED_BUILDS`), which aborts culm's own
-  `install::run` partway through on any layer selection that pulls it in
-  transitively (Nuxt/Vite do). Not a culm bug, a pnpm default; the escape
-  hatch is `pnpm approve-builds --all` or an `allowBuilds` entry in
-  `pnpm-workspace.yaml`, run by hand in the generated workspace.
+- **pnpm blocks a dependency's install script by default, and since pnpm
+  11 it also fails the install over it** (`ERR_PNPM_IGNORED_BUILDS`), which
+  aborted `culm new` partway for NestJS. Since 2026-12-28
+  `toolchain/node-pnpm` writes `strictDepBuilds: false`: the scripts stay
+  blocked, and pnpm only warns. A package that really needs its script gets
+  it from `pnpm approve-builds` in the generated workspace.
 - **`infra/dockerfile`'s Nuxt container has a slow first start**, found
   verifying it against a real Docker daemon 2026-09-07: `corepack enable`
   at build time enables corepack but does not cache the `pnpm` binary

@@ -14,7 +14,8 @@
  * A key is computed just before its task runs, after every dependency has
  * finished, because a task's inputs are often its dependencies' outputs. */
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -206,7 +207,7 @@ impl<'a> Session<'a> {
             return Ok(None);
         }
 
-        let mut dependencies = std::collections::BTreeMap::new();
+        let mut dependencies = BTreeMap::new();
         for dependency in &task.depends_on {
             match self.keys.get(dependency) {
                 Some(Some(digest)) => {
@@ -222,16 +223,43 @@ impl<'a> Session<'a> {
             task: task.name.clone(),
             command: task.command.clone(),
             input_hashes: inputs::hash_inputs(&task.dir, &task.inputs)?,
-            declared_env: task
-                .declared_env
-                .iter()
-                .map(|name| (name.clone(), std::env::var(name).ok()))
-                .collect(),
+            declared_env: declared_env(&task.declared_env),
             dependencies,
             platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
             tool_version: env!("CARGO_PKG_VERSION").to_owned(),
         }))
     }
+}
+
+/// The value of each declared variable, `None` when it is unset.
+/// A name ending in `*` takes in every variable that is set with that prefix.
+/// A bare `*` is an ordinary name, since the whole environment must never reach the key.
+fn declared_env(names: &[String]) -> BTreeMap<String, Option<String>> {
+    let mut declared = BTreeMap::new();
+    for name in names {
+        match name.strip_suffix('*') {
+            Some(prefix) if !prefix.is_empty() => {
+                declared.extend(with_prefix(prefix, std::env::vars_os()));
+            }
+            _ => {
+                declared.insert(name.clone(), std::env::var(name).ok());
+            }
+        }
+    }
+    return declared;
+}
+
+fn with_prefix(
+    prefix: &str,
+    environment: impl Iterator<Item = (OsString, OsString)>,
+) -> BTreeMap<String, Option<String>> {
+    return environment
+        .filter_map(|(name, value)| {
+            let name = name.to_str()?;
+            name.starts_with(prefix)
+                .then(|| (name.to_owned(), Some(value.to_string_lossy().into_owned())))
+        })
+        .collect();
 }
 
 /// Runs a planned task. Safe to call from several threads at once.
@@ -253,6 +281,15 @@ pub fn run(
     let started = Instant::now();
     let (status, stdout, stderr) = run_captured(task)?;
     check(task, status)?;
+
+    if let Some(link) = inputs::linked_output(&task.dir, &task.outputs)? {
+        eprintln!(
+            "  note: `{}` was not cached: its output `{}` is a symbolic link, which the cache cannot restore",
+            task.name,
+            link.display()
+        );
+        return Ok(Status::Uncached);
+    }
 
     let captured = Captured {
         outputs: inputs::collect_outputs(&task.dir, &task.outputs)?,
@@ -404,6 +441,27 @@ mod tests {
             "\n1 cached task(s): 1 verified against the cache, 0 recorded\n"
         );
         assert!(!line.contains("from cache"));
+    }
+
+    #[test]
+    fn a_prefix_takes_in_only_the_variables_that_start_with_it() {
+        let environment = [("VITE_A", "1"), ("VITE_B", "2"), ("HOME", "/root")]
+            .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        let found = with_prefix("VITE_", environment.into_iter());
+        assert_eq!(
+            found.into_iter().collect::<Vec<_>>(),
+            vec![
+                ("VITE_A".to_owned(), Some("1".to_owned())),
+                ("VITE_B".to_owned(), Some("2".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bare_star_never_takes_in_the_whole_environment() {
+        let declared = declared_env(&["*".to_owned()]);
+        assert_eq!(declared.len(), 1);
+        assert_eq!(declared["*"], None);
     }
 
     #[test]

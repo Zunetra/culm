@@ -292,6 +292,13 @@ fn finish_installs(
         (commands.to_vec(), Vec::new())
     } else {
         report.stage = ErrorKind::VersionResolve;
+        if commands
+            .iter()
+            .any(|command| matches!(command.program.as_str(), "cargo" | "go"))
+        {
+            writeln!(out, "\nChecking release ages...")?;
+            out.flush()?;
+        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))

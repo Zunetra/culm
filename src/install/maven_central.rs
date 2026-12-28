@@ -50,8 +50,7 @@ pub fn latest_version(group: &str, artifact: &str) -> Result<String, MavenCentra
         message,
     };
 
-    let mut response = ureq::get(&url)
-        .call()
+    let mut response = crate::net::with_ipv4_fallback(|agent| agent.get(&url).call())
         .map_err(|e| unreachable(e.to_string()))?;
 
     let status = response.status().as_u16();

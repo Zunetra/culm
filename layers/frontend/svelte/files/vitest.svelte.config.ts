@@ -12,9 +12,8 @@ export default defineConfig({
   resolve: {
     conditions: ["browser"],
     alias: {
-      $lib: fromRoot("./lib"),
       "$app-routes": fromRoot("./routes"),
-      "$env/dynamic/public": fromRoot("./test/env-dynamic-public.stub.ts"),
+      "$app/env/public": fromRoot("./test/env-public.stub.ts"),
     },
   },
   test: {

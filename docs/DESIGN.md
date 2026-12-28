@@ -178,7 +178,9 @@ year) and by hand as the gate for any new or re-harvested layer:
   tested against the live registries;
 - each first-party preset on Linux and macOS;
 - a two-app monorepo built through each runner backend's own tool (`nx`,
-  `turbo`, `moon`, `culm`), decision 19's bar for the backends.
+  `turbo`, `moon`, `culm`), decision 19's bar for the backends;
+- every layer whose build culm caches, built, restored from the cache, and
+  verified.
 
 A red run means re-harvest that layer by hand. Nothing automated rewrites
 a template.
@@ -195,6 +197,109 @@ a template.
   scaffolds only from our own machines, the runner has no audience
   either. Stop.
 - **Writing a layer takes longer than writing the config by hand.**
+
+### 2.9 Adding a layer later (planned, not built)
+
+`culm add <layer>...` adds layers to a workspace culm already made. The
+scaffolder runs once per project; this is its reason to run again.
+
+```
+culm add infra/dockerfile            plan, confirm, write, install
+culm add quality/husky --dry-run     the plan and the exact changes only
+culm add backend/axum --have ...     for a workspace with no record yet
+```
+
+`--yes`, `--no-install`, `--min-release-age`, and `--layers-dir` mean what
+they mean for `culm new`.
+
+**The rule everything follows from: never lose the user's work.** Where
+culm cannot tell how to combine its change with an edit, it stops before
+writing anything and prints what to add by hand.
+
+**The record.** `culm new` writes `.culm/workspace.toml`, committed with
+the project: the culm version, the project name, the resolved layers, the
+defaults left out, and each application's directory. Nothing needs it to
+build or run, so deleting it only costs `culm add`, and decision 3 holds.
+Without it, `--have <ID>` names the layers already there, and the record is
+written once the add succeeds.
+
+**Finding the change.** The current binary assembles two workspaces in
+memory, the recorded selection and the same one plus the new layers. The
+difference is what the new layers contribute. Both come from one version,
+so a template that changed between releases never shows up as a change.
+
+| On disk | What `add` does |
+| --- | --- |
+| Not there | Creates it |
+| Exactly the recorded selection's render | Replaces it with the new render |
+| Edited, and only adding is needed | Adds the new part, by the rules below |
+| Edited, and the new part clashes | Stops, naming the file and both values |
+| A file only the new layer owns, already there | Stops, unless it is identical |
+
+| Strategy | Adding to an edited file |
+| --- | --- |
+| `json-deep` | Sets missing keys and array members; a different existing value is a clash. `package.json` always takes this path, since `pnpm add` edits it |
+| `toml-members` | Adds to `members`, keeping comments and order |
+| `yaml-list` | Adds missing entries and settings |
+| `line-block` | Appends the layer's `# layer:` block |
+| `hook-script` | Inserts the layer's block by its `order` |
+| `yaml-steps`, runner config | Not attempted: stops and prints the part to add |
+
+**What can be added.**
+
+- **First:** `quality`, `infra`, `editor`, and `data` layers. A layer
+  brings what it `requires`. A default the user left out stays out.
+- **Then applications**, with every existing one kept in its recorded
+  directory. Before decision 25 the layout depends only on how many
+  applications there are (`src/scaffold/layout.rs`): one lives in `src/`,
+  two or more in `src/<id>/`. Recomputing it would move the first
+  application, so its directory has to be fixed by the record.
+  - Rust applications live in `crates/<id>/`, so they can join any
+    workspace.
+  - A JavaScript or Go application can join only where the existing ones
+    are already under `src/<id>/`. Beside an application that owns `src/`
+    it is refused with the reason, since it would land inside that one's
+    sources.
+- **Never:** `shape` and `base`. Changing the `runner`, and removing or
+  upgrading a layer, are separate features and not part of this one.
+
+**Safety.** The checks `culm tui` makes in an existing folder apply
+unchanged: every path before the first write, and nothing through a
+symbolic link. `add` also refuses a repository with uncommitted changes,
+or a folder with no repository, unless `--allow-dirty` is given, so git can
+always undo it. Only the new layers' install commands run.
+
+**Proof.**
+
+- For every pair of layers that keeps the layout, `new A` then `add B`
+  writes the same bytes as `new A B`. A property test, like the merge
+  engine's order independence.
+- Every strategy has a test that a user's edit survives, and one that a
+  clash leaves the whole workspace untouched.
+- Adding a layer that is already there changes nothing and says so.
+- `templates.yml` adds a layer to a real workspace, then builds and tests
+  it.
+
+**Steps**, each useful by itself:
+
+| | Scope |
+| --- | --- |
+| a1 | The record, written by `culm new` and `culm tui`, and the monorepo layout of decision 25 |
+| a2 | `culm add --dry-run`: both assemblies, the difference, every clash |
+| a3 | Writing and installing, for `quality`, `infra`, `editor`, and `data` |
+| a4 | Applications, with recorded directories |
+| a5 | `culm add` with no layer opens the picker, showing only what fits |
+
+**Settled 2026-12-28:** the record is `.culm/workspace.toml` (decision 24),
+and `shape/monorepo` always uses `src/<id>/`, even for one application
+(decision 25). The layout changes for new workspaces only; an older one
+gets its record through `--have`.
+
+**Also check:** telemetry gains a command name, and the receiver has to
+accept it before a release sends it (docs/TELEMETRY.md).
+
+**Kill criterion.** `add` needs a rule for one specific layer or pair of
+layers, the same line the merge engine holds.
 
 ---
 
@@ -290,6 +395,14 @@ Rules that follow from it (`src/runner/cache.rs`):
 - Input globs honour `.gitignore`; a literal path is always read. Output
   paths must stay inside the project, since they are deleted before a
   restore, which is what keeps a stale file from surviving a hit.
+- `declared_env` takes a prefix, `VITE_*`, for a framework that reads every
+  variable with one. A bare `*` is not a prefix.
+- A task whose outputs hold a symbolic link is run but not recorded, since
+  the store keeps file contents only.
+- `culm new` caches a `build` only when the layer's `[build]` table says
+  what it writes and reads. `next`, `nuxt`, and `svelte` have none: they
+  stamp a random or time based id into every build. Cargo's shared
+  `target/` lies outside the project, so Rust builds are not cached.
 - Only a successful run is recorded. A restore verifies every object
   before touching the workspace, and restores executable bits.
 
@@ -385,6 +498,34 @@ byte check.
 
 ## 5. Status
 
+### Where it stands, checked 2026-12-28
+
+- **Scaffolder:** the v0.1 scope is built. A React workspace installs,
+  builds, and tests. A Rust (axum) one hung on install on a network with
+  broken IPv6, and worked with `--min-release-age 0`; fixed the same
+  day.
+- **Runner:** coded through r0.3, held at the r0.2 checkpoint. No record
+  of the two weeks having started. Ordering, hits, restores, rebuilds
+  after a change, and `--verify` were correct on a two-project workspace.
+- **Tests:** all 431 pass locally.
+- **CI:** never green, in 25 `ci` runs and 18 `templates` runs.
+- **Release:** 0.1.1 is on crates.io, 0.1.2 is not released.
+
+Next, in order:
+
+1. Get `ci.yml` and `templates.yml` green with the work listed first under
+   "Left: code".
+2. Release 0.1.2, after the schema 3 rollout.
+3. The r0.2 checkpoint, with `culm add` (section 2.9) built meanwhile.
+4. If it passes: remote cache wiring, then the benchmark.
+5. npm, Homebrew, and the telemetry dashboard.
+6. Later: the editor layers, JVM, C/C++, and the Klassivox preset.
+
+culm is only these two halves; the cache, TUI, presets, and telemetry
+serve them. The one possible third piece is the paid hosted remote cache
+(decision 14), which is not built. If the runner fails its checkpoint,
+culm is a scaffolder (decision 1).
+
 ### Built
 
 **Scaffolder**
@@ -424,24 +565,59 @@ byte check.
 
 **Around both**
 
-- CI: `ci.yml` (fmt, clippy, tests, `cargo deny`, `cargo audit`,
-  `cargo publish --dry-run`, macOS and Windows), `templates.yml`
+- CI: `ci.yml` (fmt, clippy, tests, `cargo deny`,
+  `cargo publish --dry-run`, macOS and Windows), `advisories.yml` (daily
+  `cargo deny` and `cargo audit`), `templates.yml`
   (section 2.7), `release.yml` (five binaries, `SHA256SUMS`,
-  `installer.sh`, and by-hand publishing to npm, crates.io, and the
-  Homebrew tap).
+  `installer.sh`, crates.io publishing on a version tag, and by-hand
+  publishing to npm and the Homebrew tap).
 - Distribution code for all four channels of handbook 0004: `installer.sh`,
   `npm/` (launcher and platform packages), `packaging/homebrew/`, and the
   crate metadata.
 
 ### Left: code
 
+**Written and proven locally 2026-12-28, waiting on a green run of both
+workflows.** Locally means every entry of the `templates.yml` matrix on
+Linux, against the live registries:
+
+- **Install hang.** Every lookup has timeouts and is tried again over IPv4
+  when no connection could be made (`src/net.rs`), and `culm new` says when
+  it is checking release ages. ureq's own move to the next address was not
+  enough: it halves the time for each one, so behind several dead IPv6
+  addresses the first IPv4 one gets too little.
+- **Advisories.** The affected crates are updated, `git2` to 0.22 among
+  them. `advisories.yml` now checks daily, and `ci.yml` no longer does.
+- **`templates.yml`.** pnpm's version comes from `package.json`, and the
+  matrix uses the script names the layers really have.
+- **Cached builds** (section 3.3) for `react-vite`, `vue-vite`, `astro`,
+  and `nestjs`, each proven by the `restore` job of `templates.yml`.
+- **No `build` task** for `express` and `fastify`, which have no build
+  script. The one they got failed, and `test` depended on it.
+- **`frontend/svelte`** follows SvelteKit 3, which dropped
+  `svelte.config.js`, `$lib`, and `$env`. No new project built before.
+- **Blocked install scripts** no longer fail `culm new`:
+  `strictDepBuilds = false` in `toolchain/node-pnpm`. The scripts stay
+  blocked and pnpm warns. NestJS could not install under pnpm 12.
+- **A single app under `runner/culm`** runs its scripts with `pnpm -C ..`.
+  pnpm stops looking for `package.json` at the first `node_modules`, and
+  an Astro build leaves one in `src/`, so every later run failed.
+- **Long project names** no longer fail `format:check` in the frontends.
+- **`runner/moon`** runs each app with its own toolchain, in its own
+  folder. It gave every app `pnpm run`, Rust and Go ones included.
+- **GitHub Actions** moved to releases that run on Node 24.
+
 **Scaffolder**
 
+- `culm add <layer>` for an existing workspace (section 2.9). Planned
+  2026-12-28 as the next feature, after 0.1.2. Its open questions are
+  settled (decisions 24 and 25).
 - `editor/vim` and `editor/nvim` layers carrying the owner's own setup, so
   choosing either in the wizard brings it along. Requested 2026-12-22; not
   scheduled. To settle first: whether the setup lands in the workspace, as
   every layer does today, or in the user's home configuration, which culm
-  has never written to.
+  has never written to. Suggested 2026-12-28: the workspace. The owner has
+  not decided.
 - JVM, then C/C++ layers (decision 7). Large; not scheduled.
   `src/install/maven_central.rs` is the start of the JVM install path.
 
@@ -463,6 +639,8 @@ Needs accounts, secrets, or time rather than code.
 
 - **The r0.2 checkpoint:** two weeks of real use with `--verify` runs,
   every hit checked. Decides whether the held runner work happens at all.
+  Use a workspace whose `build` is cached, or the restores that matter
+  most go untested.
 - **Telemetry:** the receiver is deployed (2026-11-04) at
   `culm-telemetry.shownzy001.workers.dev`, and `DEFAULT_ENDPOINT` points
   at it from 0.1.1. Before publishing the release that sends schema 3:
@@ -474,9 +652,8 @@ Needs accounts, secrets, or time rather than code.
   (docs/DEPLOY.md, "Deploying the dashboard").
 - **Registries:** the `culm` crate is published (0.1.1). Still open:
   claim `culm` and `@zunetra` on npm, add `NPM_TOKEN`; create
-  `zunetra/homebrew-tap` and `HOMEBREW_TAP_TOKEN`; add
-  `CARGO_REGISTRY_TOKEN` if crates.io publishing should go through
-  `release.yml`.
+  `zunetra/homebrew-tap` and `HOMEBREW_TAP_TOKEN`. crates.io needs no
+  token: `release.yml` publishes through trusted publishing.
 - **Release:** v0.1.1 is tagged and published. The next release (0.1.2)
   sends schema 3; roll it out in the order above.
 - **Benchmark:** run and publish it, once the harness exists.

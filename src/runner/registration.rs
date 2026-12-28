@@ -17,7 +17,7 @@ use anyhow::{Context, Result};
 use crate::layer::{CatalogEntry, Category};
 use crate::scaffold::Variables;
 
-use super::culm_toml::{self, CulmApp, Toolchain};
+use super::culm_toml::{self, AppBuild, CulmApp, Toolchain, app_commands};
 use super::moon::{MoonApp, MoonTask, generate_project, generate_workspace};
 use super::nx::{NxApp, generate as generate_nx};
 use super::turborepo::{TurboApp, generate as generate_turbo};
@@ -130,26 +130,33 @@ fn turborepo_config(entries: &[&CatalogEntry], variables: &[Variables]) -> Vec<C
 fn moon_config(entries: &[&CatalogEntry], variables: &[Variables]) -> Vec<ConfigFile> {
     let moon_apps: Vec<MoonApp> = apps(entries, variables)
         .into_iter()
-        .map(|(entry, vars)| MoonApp {
-            id: entry.manifest.id.clone(),
-            app_dir: vars.get("app_dir").unwrap_or("src").to_owned(),
-            tasks: vec![
-                MoonTask {
-                    name: "dev".to_owned(),
-                    command: "pnpm run dev".to_owned(),
-                    deps: Vec::new(),
-                },
-                MoonTask {
+        .map(|(entry, vars)| {
+            let app = resolve_app(entry, vars);
+            let commands = app_commands(&app);
+            let mut tasks = vec![MoonTask {
+                name: "dev".to_owned(),
+                command: commands.dev,
+                deps: Vec::new(),
+            }];
+            let mut test_deps = Vec::new();
+            if let Some(command) = commands.build {
+                tasks.push(MoonTask {
                     name: "build".to_owned(),
-                    command: "pnpm run build".to_owned(),
+                    command,
                     deps: Vec::new(),
-                },
-                MoonTask {
-                    name: "test".to_owned(),
-                    command: "pnpm run test".to_owned(),
-                    deps: vec!["build".to_owned()],
-                },
-            ],
+                });
+                test_deps.push("build".to_owned());
+            }
+            tasks.push(MoonTask {
+                name: "test".to_owned(),
+                command: commands.test,
+                deps: test_deps,
+            });
+            MoonApp {
+                id: entry.manifest.id.clone(),
+                app_dir: app.app_dir,
+                tasks,
+            }
         })
         .collect();
 
@@ -166,6 +173,55 @@ fn moon_config(entries: &[&CatalogEntry], variables: &[Variables]) -> Vec<Config
     return files;
 }
 
+/// Where one application lives, and how its tasks are run there.
+fn resolve_app(entry: &CatalogEntry, vars: &Variables) -> CulmApp {
+    let requires = |toolchain: &str| entry.manifest.requires.iter().any(|id| id == toolchain);
+    let toolchain = if requires("toolchain/rust-cargo") {
+        Toolchain::Rust
+    } else if requires("toolchain/go-mod") {
+        Toolchain::Go
+    } else {
+        Toolchain::Node
+    };
+    /* A Rust app is a workspace member wherever its own `Cargo.toml`
+     * lands, `crates/<id>`, not under `{{app_dir}}`. */
+    let app_dir = match toolchain {
+        Toolchain::Rust => entry
+            .manifest
+            .files
+            .iter()
+            .find_map(|file| {
+                (file.to.file_name()? == "Cargo.toml")
+                    .then(|| file.to.parent())
+                    .flatten()
+            })
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .unwrap_or_else(|| format!("crates/{}", entry.manifest.id)),
+        _ => vars.get("app_dir").unwrap_or("src").to_owned(),
+    };
+    let build = match &entry.manifest.build {
+        Some(spec) => AppBuild::Cached(spec.clone()),
+        None if toolchain == Toolchain::Node && !entry.manifest.has_script("build") => {
+            AppBuild::Missing
+        }
+        None => AppBuild::Uncached,
+    };
+    let depth = std::path::Path::new(&app_dir).components().count();
+    let to_root = "../".repeat(depth);
+    let package_dir = if vars.get("pkg_target") == Some("package.json") {
+        to_root.trim_end_matches('/').to_owned()
+    } else {
+        ".".to_owned()
+    };
+    return CulmApp {
+        to_root,
+        package_dir,
+        app_dir,
+        toolchain,
+        build,
+    };
+}
+
 fn culm_config(entries: &[&CatalogEntry], variables: &[Variables]) -> Vec<ConfigFile> {
     let mut files = vec![(
         PathBuf::from("culm.toml"),
@@ -173,37 +229,7 @@ fn culm_config(entries: &[&CatalogEntry], variables: &[Variables]) -> Vec<Config
     )];
 
     for (entry, vars) in apps(entries, variables) {
-        let requires = |toolchain: &str| entry.manifest.requires.iter().any(|id| id == toolchain);
-        let toolchain = if requires("toolchain/rust-cargo") {
-            Toolchain::Rust
-        } else if requires("toolchain/go-mod") {
-            Toolchain::Go
-        } else {
-            Toolchain::Node
-        };
-        /* A Rust app is a workspace member wherever its own `Cargo.toml`
-         * lands, `crates/<id>`, not under `{{app_dir}}`. */
-        let app_dir = match toolchain {
-            Toolchain::Rust => entry
-                .manifest
-                .files
-                .iter()
-                .find_map(|file| {
-                    (file.to.file_name()? == "Cargo.toml")
-                        .then(|| file.to.parent())
-                        .flatten()
-                })
-                .map(|dir| dir.to_string_lossy().into_owned())
-                .unwrap_or_else(|| format!("crates/{}", entry.manifest.id)),
-            _ => vars.get("app_dir").unwrap_or("src").to_owned(),
-        };
-        let depth = std::path::Path::new(&app_dir).components().count();
-        let app = CulmApp {
-            to_root: "../".repeat(depth),
-            app_dir,
-            toolchain,
-        };
-
+        let app = resolve_app(entry, vars);
         files.push((
             Path::new(&app.app_dir).join("culm.toml"),
             culm_toml::generate_project(&app),
@@ -297,6 +323,32 @@ mod tests {
 
         assert!(dir.path().join(".moon/workspace.yml").exists());
         assert!(dir.path().join("src/nuxt/moon.yml").exists());
+    }
+
+    #[test]
+    fn moon_runs_each_app_with_its_own_toolchain_and_no_missing_build() {
+        let runner = entry("id = \"moon\"\ncategory = \"runner\"\n");
+        let express = entry(
+            "id = \"express\"\ncategory = \"backend\"\nrequires = [\"toolchain/node-pnpm\"]\n",
+        );
+        let axum =
+            entry("id = \"axum\"\ncategory = \"backend\"\nrequires = [\"toolchain/rust-cargo\"]\n");
+        let vars = Variables::new().with("app_dir", "src/express");
+        let dir = tempfile::tempdir().unwrap();
+
+        write_root_config(
+            &[&runner, &express, &axum],
+            &[Variables::new(), vars, Variables::new()],
+            dir.path(),
+        )
+        .unwrap();
+
+        let express = fs::read_to_string(dir.path().join("src/express/moon.yml")).unwrap();
+        assert!(!express.contains("build"));
+        assert!(express.contains("pnpm run test"));
+        let axum = fs::read_to_string(dir.path().join("crates/axum/moon.yml")).unwrap();
+        assert!(axum.contains("cargo build"));
+        assert!(!axum.contains("pnpm"));
     }
 
     #[test]

@@ -476,6 +476,7 @@ mod tests {
                     .collect(),
                 merges,
                 installs,
+                build: None,
             },
             source: LayerSource::Embedded(PathBuf::from(format!("{category}/{id}"))),
         }

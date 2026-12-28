@@ -9,10 +9,14 @@
  * their own bucket or thin store and pay nothing. */
 
 use std::io::Read;
+use std::time::Duration;
 
 use thiserror::Error;
 
 use crate::cas::Hash;
+
+/// Build outputs can be large, so a transfer gets far longer than a registry lookup does.
+const TRANSFER: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Error)]
 pub enum RemoteCacheError {
@@ -74,12 +78,19 @@ impl RemoteCache {
     /// back to the local cache, then to running the task for real.
     pub fn download(&self, digest: &Hash) -> Result<Option<Vec<u8>>, RemoteCacheError> {
         let url = self.object_url(digest);
-        let mut request = ureq::get(&url);
-        if let Some(token) = &self.token {
-            request = request.header("Authorization", format!("Bearer {token}"));
-        }
+        let result = crate::net::with_ipv4_fallback(|agent| {
+            let mut request = agent
+                .get(&url)
+                .config()
+                .timeout_recv_body(Some(TRANSFER))
+                .build();
+            if let Some(token) = &self.token {
+                request = request.header("Authorization", format!("Bearer {token}"));
+            }
+            return request.call();
+        });
 
-        let mut response = match request.call() {
+        let mut response = match result {
             Ok(response) => response,
             Err(_) => return Ok(None),
         };
@@ -111,17 +122,22 @@ impl RemoteCache {
     /// to prevent, just on the write side instead of the read side.
     pub fn upload(&self, digest: &Hash, bytes: &[u8]) -> Result<(), RemoteCacheError> {
         let url = self.object_url(digest);
-        let mut request = ureq::put(&url);
-        if let Some(token) = &self.token {
-            request = request.header("Authorization", format!("Bearer {token}"));
-        }
-
-        let response = request
-            .send(bytes)
-            .map_err(|e| RemoteCacheError::Unreachable {
-                url: url.clone(),
-                message: e.to_string(),
-            })?;
+        /* Safe to repeat: the object is named by its own digest. */
+        let response = crate::net::with_ipv4_fallback(|agent| {
+            let mut request = agent
+                .put(&url)
+                .config()
+                .timeout_send_body(Some(TRANSFER))
+                .build();
+            if let Some(token) = &self.token {
+                request = request.header("Authorization", format!("Bearer {token}"));
+            }
+            return request.send(bytes);
+        })
+        .map_err(|e| RemoteCacheError::Unreachable {
+            url: url.clone(),
+            message: e.to_string(),
+        })?;
 
         let status = response.status().as_u16();
         if status != 200 && status != 201 && status != 204 {

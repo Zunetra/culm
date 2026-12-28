@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { apiBase, appName } from "$lib/config";
+  import { apiBase, appName } from "../lib/config";
 </script>
 
 <svelte:head>

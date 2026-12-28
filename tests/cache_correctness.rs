@@ -15,6 +15,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use culm::cli::{RunArgs, run_task_to};
+use culm::layer::{BuildSpec, Catalog};
+use culm::runner::culm_toml::{AppBuild, CulmApp, Toolchain, generate_project};
 
 struct Fixture {
     project: tempfile::TempDir,
@@ -430,4 +432,121 @@ fn in_a_workspace_a_library_change_reruns_the_app_built_on_it() {
         "the library changed, so the app reran too"
     );
     assert_eq!(fixture.read("apps/web/dist/site.txt"), b"link\nhome\n");
+}
+
+// == Builds in a generated workspace
+
+/// Every shipped layer whose build culm caches, with what it declares.
+fn cached_builds() -> Vec<(String, BuildSpec)> {
+    let layers = Path::new(env!("CARGO_MANIFEST_DIR")).join("layers");
+    let catalog = Catalog::load(&layers).unwrap();
+    return catalog
+        .entries()
+        .filter_map(|entry| {
+            let spec = entry.manifest.build.clone()?;
+            Some((entry.manifest.qualified_id().to_string(), spec))
+        })
+        .collect();
+}
+
+/// A project using the `culm.toml` that `culm new` writes for a layer, with a shell command standing in for the framework.
+fn generated_app(spec: &BuildSpec, command: &str) -> Fixture {
+    let config = generate_project(&CulmApp {
+        app_dir: "src".to_owned(),
+        to_root: String::new(),
+        package_dir: ".".to_owned(),
+        toolchain: Toolchain::Node,
+        build: AppBuild::Cached(spec.clone()),
+    });
+    assert!(config.contains("pnpm run build"));
+    let fixture = Fixture::new(&config.replace("pnpm run build", command));
+    let ignored: Vec<String> = spec
+        .outputs
+        .iter()
+        .chain(&spec.inputs)
+        .map(|path| format!("/{path}\n"))
+        .collect();
+    fixture.write(".gitignore", &ignored.concat());
+    fixture.write("main.txt", "one\n");
+    return fixture;
+}
+
+#[test]
+fn every_cached_layer_build_restores_its_output() {
+    let builds = cached_builds();
+    let ids: Vec<&str> = builds.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "backend/nestjs",
+            "frontend/astro",
+            "frontend/react-vite",
+            "frontend/vue-vite"
+        ],
+        "a layer that starts or stops caching its build needs its entry in the restore job of templates.yml too"
+    );
+
+    for (id, spec) in builds {
+        let output = &spec.outputs[0];
+        let fixture = generated_app(
+            &spec,
+            &format!(
+                "echo run >> {{count}} && mkdir -p {output}/assets && cp main.txt {output}/assets/app.js"
+            ),
+        );
+        let built = format!("{output}/assets/app.js");
+
+        fixture.run("build");
+        fs::remove_dir_all(fixture.root().join(output)).unwrap();
+        fixture.write(&format!("{output}/stale.js"), "stale\n");
+        fixture.run("build");
+        assert_eq!(fixture.runs(), 1, "{id}: the second build must be a hit");
+        assert_eq!(fixture.read(&built), b"one\n", "{id}");
+        assert!(
+            !fixture.root().join(output).join("stale.js").exists(),
+            "{id}"
+        );
+
+        fixture.write("main.txt", "two\n");
+        fixture.run("build");
+        assert_eq!(fixture.runs(), 2, "{id}: a changed source must be a miss");
+        assert_eq!(fixture.read(&built), b"two\n", "{id}");
+    }
+}
+
+#[test]
+fn changing_an_ignored_env_file_rebuilds_a_generated_app() {
+    for (id, spec) in cached_builds() {
+        for env_file in &spec.inputs {
+            let fixture = generated_app(
+                &spec,
+                &format!("echo run >> {{count}} && mkdir -p dist && cat {env_file} > dist/app.js"),
+            );
+            fixture.write(env_file, "NAME=one\n");
+            fixture.run("build");
+            fixture.write(env_file, "NAME=two\n");
+            fixture.run("build");
+            assert_eq!(fixture.runs(), 2, "{id}: {env_file} is part of the build");
+            assert_eq!(fixture.read("dist/app.js"), b"NAME=two\n", "{id}");
+        }
+    }
+}
+
+#[test]
+fn an_output_holding_a_symbolic_link_is_never_recorded() {
+    let fixture = Fixture::new(
+        r#"
+        [tasks.build]
+        command = "echo run >> {count} && mkdir -p out && cp a.txt out/a.txt && ln -sf a.txt out/link.txt"
+        inputs = ["a.txt"]
+        outputs = ["out"]
+        cache = true
+        "#,
+    );
+    fixture.write("a.txt", "one\n");
+    fixture.run("build");
+    fs::remove_dir_all(fixture.root().join("out")).unwrap();
+    fixture.run("build");
+    assert_eq!(fixture.runs(), 2, "a hit would have lost the link");
+    assert!(fixture.root().join("out/link.txt").is_symlink());
 }

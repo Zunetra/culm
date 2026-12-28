@@ -26,6 +26,9 @@ pub mod layer;
 /// A preset is a starting point rather than a template of its own: it resolves to layers and then takes the ordinary path.
 pub mod preset;
 
+/// How every lookup reaches the network: with timeouts, and over IPv4 when IPv6 is broken.
+mod net;
+
 /// The task runner.
 /// Parses `culm.toml`, builds the dependency graph, and runs tasks in topological order, with `cas`-backed caching, `--affected`, parallel execution by graph level, and real Turborepo/Moon/Nx backends.
 pub mod runner;

@@ -34,18 +34,22 @@ pub fn releases(name: &str) -> Result<Vec<Release>, String> {
     let mut releases = Vec::new();
     let mut url = format!("{API}/{name}/versions?per_page=100");
     loop {
-        let page: Page = ureq::get(&url)
-            /* crates.io refuses requests without an identifying agent. */
-            .header(
-                "User-Agent",
-                concat!(
-                    "culm/",
-                    env!("CARGO_PKG_VERSION"),
-                    " (https://github.com/Zunetra/culm)"
-                ),
-            )
-            .call()
-            .map_err(|e| format!("cannot reach crates.io for `{name}`: {e}"))?
+        let mut response = crate::net::with_ipv4_fallback(|agent| {
+            agent
+                .get(&url)
+                /* crates.io refuses requests without an identifying agent. */
+                .header(
+                    "User-Agent",
+                    concat!(
+                        "culm/",
+                        env!("CARGO_PKG_VERSION"),
+                        " (https://github.com/Zunetra/culm)"
+                    ),
+                )
+                .call()
+        })
+        .map_err(|e| format!("cannot reach crates.io for `{name}`: {e}"))?;
+        let page: Page = response
             .body_mut()
             .read_json()
             .map_err(|e| format!("crates.io sent an unreadable answer for `{name}`: {e}"))?;

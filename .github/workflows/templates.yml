@@ -53,39 +53,39 @@ jobs:
           # and still exit 0, and a build passing tells you nothing about it.
           - layer: frontend/nuxt
             toolchain: node
-            scripts: build:nuxt test:nuxt typecheck:nuxt lint format:check
+            scripts: build test typecheck lint format:check
 
           - layer: frontend/next
             toolchain: node
-            scripts: build:next test:next typecheck:next lint format:check
+            scripts: build test typecheck lint format:check
 
           - layer: frontend/astro
             toolchain: node
-            scripts: build:astro test:astro check:astro lint format:check
+            scripts: build test check lint format:check
 
           - layer: frontend/svelte
             toolchain: node
-            scripts: build:svelte test:svelte check:svelte lint format:check
+            scripts: build test check lint format:check
 
           - layer: frontend/react-vite
             toolchain: node
-            scripts: build:react-vite test:react-vite typecheck:react-vite lint format:check
+            scripts: build test typecheck lint format:check
 
           - layer: frontend/vue-vite
             toolchain: node
-            scripts: build:vue-vite test:vue-vite typecheck:vue-vite lint format:check
+            scripts: build test typecheck lint format:check
 
           - layer: backend/express
             toolchain: node
-            scripts: test:express lint format:check
+            scripts: test lint format:check
 
           - layer: backend/fastify
             toolchain: node
-            scripts: test:fastify lint format:check
+            scripts: test lint format:check
 
           - layer: backend/nestjs
             toolchain: node
-            scripts: build:nestjs test:nestjs typecheck:nestjs lint format:check
+            scripts: build test typecheck lint format:check
 
           - layer: backend/axum
             toolchain: rust
@@ -97,23 +97,21 @@ jobs:
             toolchain: go
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         if: matrix.toolchain == 'node'
-        with:
-          version: 11
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: matrix.toolchain == 'node'
         with:
           node-version: 24
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         if: matrix.toolchain == 'go'
         with:
           go-version: stable
@@ -222,13 +220,11 @@ jobs:
         os: [ubuntu-latest, macos-latest]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
 
@@ -286,13 +282,11 @@ jobs:
             build: '"$GITHUB_WORKSPACE/target/release/culm" run build'
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
 
@@ -315,16 +309,67 @@ jobs:
           cd "$RUNNER_TEMP/scaffold/demo"
           ${{ matrix.build }}
 
+  # `culm new` caches the build of every layer whose manifest has a `[build]`
+  # table. This proves each one against the real framework: a hit has to put
+  # back exactly what the build wrote, and a second real build has to match.
+  restore:
+    name: restore ${{ matrix.layer }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    strategy:
+      fail-fast: false
+      matrix:
+        layer: [frontend/react-vite, frontend/vue-vite, frontend/astro, backend/nestjs]
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Build culm
+        run: cargo build --release
+
+      - name: Scaffold
+        run: |
+          mkdir -p "$RUNNER_TEMP/scaffold"
+          cd "$RUNNER_TEMP/scaffold"
+          "$GITHUB_WORKSPACE/target/release/culm" new demo \
+            --layer "${{ matrix.layer }}" \
+            --layer runner/culm \
+            --yes
+
+      - name: Build, restore, and verify
+        run: |
+          cd "$RUNNER_TEMP/scaffold/demo"
+          culm="$GITHUB_WORKSPACE/target/release/culm"
+          sums() { find src/dist -type f -print0 | sort -z | xargs -0 sha256sum; }
+
+          "$culm" run build
+          sums > "$RUNNER_TEMP/built"
+          test -s "$RUNNER_TEMP/built"
+
+          rm -rf src/dist
+          "$culm" run build | tee "$RUNNER_TEMP/second"
+          grep -F '[cache hit]' "$RUNNER_TEMP/second"
+          sums | diff "$RUNNER_TEMP/built" -
+
+          "$culm" run build --verify
+
   report:
     name: report drift
     runs-on: ubuntu-latest
-    needs: [scaffold, presets, runners]
+    needs: [scaffold, presets, runners, restore]
     # Only on a scheduled run. A manual run is somebody watching the logs, and
     # filing an issue at them would be noise.
     if: failure() && github.event_name == 'schedule'
 
     steps:
-      - uses: actions/github-script@v7
+      - uses: actions/github-script@v9
         with:
           script: |
             const title = "Template drift: a shipped layer no longer builds";

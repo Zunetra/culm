@@ -856,6 +856,39 @@ fn every_layer_that_emits_an_application_is_in_the_template_workflow() {
     }
 }
 
+/// A cached build output that is not ignored would be one of the build's own inputs, so the build would never hit.
+#[test]
+fn every_cached_build_output_is_ignored_by_its_own_layer() {
+    for entry in entries() {
+        let Some(build) = &entry.manifest.build else {
+            continue;
+        };
+        let ignored: Vec<&String> = entry
+            .manifest
+            .merges
+            .iter()
+            .filter_map(|merge| match merge {
+                culm::layer::MergeSpec::LineBlock { target, lines }
+                    if target == Path::new(".gitignore") =>
+                {
+                    Some(lines)
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        for output in &build.outputs {
+            assert!(
+                ignored
+                    .iter()
+                    .any(|line| line.ends_with(&format!("/{output}/"))),
+                "{} caches '{output}' but does not ignore it",
+                entry.dir().display()
+            );
+        }
+    }
+}
+
 // == What a script promises, checked without a network
 
 /// Every `scripts` entry a layer contributes to `package.json`, as name and command.

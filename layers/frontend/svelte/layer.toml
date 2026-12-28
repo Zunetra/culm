@@ -46,8 +46,8 @@ packages = [
 ]
 
 [[files]]
-from = "files/svelte.config.js"
-to = "{{app_dir}}/svelte.config.js"
+from = "files/env.ts"
+to = "{{app_dir}}/env.ts"
 
 [[files]]
 from = "files/vite.config.ts"
@@ -67,8 +67,8 @@ to = "{{app_dir}}/routes/+page.svelte"
 from = "files/+error.svelte"
 to = "{{app_dir}}/routes/+error.svelte"
 
-# Under lib rather than beside the routes, so a component reaches it by the
-# $lib alias instead of a relative path that changes with nesting.
+# Under lib rather than beside the routes, where SvelteKit projects keep the
+# modules their pages share.
 [[files]]
 from = "files/config.ts"
 to = "{{app_dir}}/lib/config.ts"
@@ -88,11 +88,11 @@ to = "{{app_dir}}/vitest.config.ts"
 from = "files/page.spec.ts"
 to = "{{app_dir}}/test/page.spec.ts"
 
-# Aliased in by vitest.config.ts in place of $env/dynamic/public, which only
+# Aliased in by vitest.config.ts in place of $app/env/public, which only
 # the bare svelte plugin's dev-server-less tests cannot reach.
 [[files]]
-from = "files/env-dynamic-public.stub.ts"
-to = "{{app_dir}}/test/env-dynamic-public.stub.ts"
+from = "files/env-public.stub.ts"
+to = "{{app_dir}}/test/env-public.stub.ts"
 
 # ESLint's default match covers .js, .mjs and .cjs only, so this layer's sources
 # would be silently unlinted. The root config finds this file by its name rather

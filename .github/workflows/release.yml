@@ -6,10 +6,10 @@
 # pass) and templates.yml (weekly, proves the shipped layers still describe
 # the frameworks they name). This workflow proves neither: it only proves the
 # release artefact exists for every platform decision 8 lists, with a
-# SHA256SUMS file and installer.sh beside it. Publishing to npm, crates.io,
-# or the Homebrew tap happens only when this is run by hand on a tag with
-# the `publish` input set, one channel or all of them. crates.io uses trusted
-# publishing; npm and Homebrew still use their own secrets.
+# SHA256SUMS file and installer.sh beside it. Pushing a version tag also
+# publishes to crates.io through trusted publishing, once the GitHub release
+# exists. npm and the Homebrew tap still use their own secrets, so they publish
+# only when this is run by hand on a tag with the `publish` input set.
 
 name: release
 
@@ -17,9 +17,8 @@ on:
   push:
     tags:
       - "v*.*.*"
-  # Run by hand on a tag to publish that release to a registry. Publishing is
-  # never automatic: each channel needs its own secret, and a tag push alone
-  # only builds and attaches binaries.
+  # Run by hand on a tag to publish that release to npm or Homebrew, or to
+  # retry crates.io.
   workflow_dispatch:
     inputs:
       publish:
@@ -39,8 +38,34 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Tag matches the crate version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "culm") | .version')"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match crate version $version" >&2
+            exit 1
+          fi
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --all-targets -- --test-threads=1
+
   build:
     name: ${{ matrix.target }}
+    needs: verify
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
 
@@ -70,7 +95,7 @@ jobs:
             artifact: culm-x86_64-pc-windows-msvc.exe
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -102,7 +127,7 @@ jobs:
             cp "target/${{ matrix.target }}/release/culm" "dist/${{ matrix.artifact }}"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: dist/${{ matrix.artifact }}
@@ -115,7 +140,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
 
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -128,21 +153,21 @@ jobs:
           sha256sum culm-* > SHA256SUMS
           cat SHA256SUMS
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: source
           sparse-checkout: installer.sh
           sparse-checkout-cone-mode: false
 
       - name: Create the GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/*
             source/installer.sh
           generate_release_notes: true
 
-  # === Publishing, by hand only
+  # === Publishing
 
   npm:
     name: publish npm
@@ -153,12 +178,12 @@ jobs:
       startsWith(github.ref, 'refs/tags/') &&
       (inputs.publish == 'npm' || inputs.publish == 'all')
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
@@ -181,16 +206,16 @@ jobs:
   crates:
     name: publish crates.io
     runs-on: ubuntu-latest
+    needs: release
     environment: release
     permissions:
       contents: read
       id-token: write
     if: >-
-      github.event_name == 'workflow_dispatch' &&
       startsWith(github.ref, 'refs/tags/') &&
-      (inputs.publish == 'crates' || inputs.publish == 'all')
+      (github.event_name == 'push' || inputs.publish == 'crates' || inputs.publish == 'all')
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
@@ -217,7 +242,7 @@ jobs:
       startsWith(github.ref, 'refs/tags/') &&
       (inputs.publish == 'homebrew' || inputs.publish == 'all')
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The formula is rendered from the SHA256SUMS already on the release,
       # so it can only ever name binaries that release actually has.
       - name: Render the formula
@@ -227,7 +252,7 @@ jobs:
           gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS --dir .
           packaging/homebrew/render.sh "${GITHUB_REF_NAME#v}" SHA256SUMS > culm.rb
           cat culm.rb
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: zunetra/homebrew-tap
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}

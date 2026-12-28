@@ -27,6 +27,24 @@ pub struct Manifest {
     pub merges: Vec<MergeSpec>,
     #[serde(default, rename = "install")]
     pub installs: Vec<InstallSpec>,
+    #[serde(default)]
+    pub build: Option<BuildSpec>,
+}
+
+/// What culm's own runner needs to cache an application's `build`, relative to the application's directory.
+///
+/// Only for a build whose output is a function of its inputs.
+/// One that stamps a random or time based id into its output must leave this out, or `--verify` reports every run as a wrong hit.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildSpec {
+    pub outputs: Vec<String>,
+    /// Files the build reads that `.gitignore` hides from the default inputs, such as `.env`.
+    #[serde(default)]
+    pub inputs: Vec<String>,
+    /// Environment variables the build reads. A trailing `*` names every variable with that prefix.
+    #[serde(default)]
+    pub env: Vec<String>,
 }
 
 /// A file copied verbatim into the generated workspace.
@@ -111,6 +129,17 @@ pub struct InstallSpec {
 }
 
 impl Manifest {
+    /// Whether this layer gives its `package.json` a script called `name`.
+    pub fn has_script(&self, name: &str) -> bool {
+        return self.merges.iter().any(|merge| match merge {
+            MergeSpec::JsonDeep { value, .. } => value
+                .get("scripts")
+                .and_then(|scripts| scripts.get(name))
+                .is_some(),
+            _ => false,
+        });
+    }
+
     /// The globally unique identity of this layer, as `<category>/<id>`.
     /// Bare ids are not unique: `none` is a legitimate answer for both shape and runner, and the merge engine keys line blocks by identity, so two layers called `none` would silently share a block.
     pub fn qualified_id(&self) -> LayerId {

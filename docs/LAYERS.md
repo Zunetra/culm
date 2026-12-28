@@ -254,7 +254,7 @@ script, because Cargo already ships the command and there is no
 | `runner/nx` | `toolchain/node-pnpm` | `.nx/cache` and `.nx/workspace-data` ignores, installs `nx` |
 | `runner/turborepo` | `toolchain/node-pnpm` | `.turbo/` ignore, installs `turbo`. `turbo.json` is written by `culm new` from the final app layout |
 | `runner/moon` | `toolchain/node-pnpm` | `.moon/cache/` ignore, installs `@moonrepo/cli`. The workspace and per-project files are written by `culm new` |
-| `runner/culm` | | Nothing to install. `culm new` writes a root `culm.toml` with `[workspace]` and one per app; `test` is cached, `build` and `dev` are not |
+| `runner/culm` | | Nothing to install. `culm new` writes a root `culm.toml` with `[workspace]` and one per app; `test` is cached, `build` is where the layer has a `[build]` table, `dev` is not |
 | `runner/none` | | Nothing, and that is the point |
 
 `runner/none` has to be a real selectable answer rather than an absence
@@ -325,6 +325,20 @@ Every entry also takes `target`, the path relative to the workspace root.
 | `manager` | string | ✅ | `pnpm`, `cargo`, and so on |
 | `dev` | bool | | Whether it is a development dependency |
 | `packages` | array of string | ✅ | Package names, **never with a version** |
+
+`[build]`, on an application layer whose build culm's runner may cache.
+Paths are relative to the application's directory:
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `outputs` | array of string | ✅ | Where the build writes. The layer must also ignore it |
+| `inputs` | array of string | | Files the build reads that `.gitignore` hides, such as `.env` |
+| `env` | array of string | | Variables the build reads, by name or by prefix (`VITE_*`) |
+
+Leave it out when two builds of the same source differ. `next`, `nuxt` and
+`svelte` stamp a random or time based id into their output, so their
+builds always run. A layer that has the table also goes in the `restore`
+job of `templates.yml`.
 
 Unknown fields are rejected. `deny_unknown_fields` is on for every one of
 these structures, so `defualt = true` is a parse error rather than a

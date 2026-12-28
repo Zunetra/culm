@@ -1,0 +1,36 @@
+# Security advisories against the locked dependencies.
+#
+# Separate from ci.yml because an advisory is published on its own schedule.
+# A red run here means a dependency needs an update; a red ci run means the
+# code does.
+
+name: advisories
+
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: cargo deny, cargo audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-audit
+
+      # Every advisory fails, unsound and unmaintained included.
+      - name: cargo deny
+        run: cargo deny check advisories
+
+      - name: cargo audit
+        if: success() || failure()
+        run: cargo audit

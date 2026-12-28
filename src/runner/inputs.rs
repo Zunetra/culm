@@ -132,6 +132,40 @@ pub fn collect_outputs(root: &Path, patterns: &[String]) -> Result<Vec<OutputFil
         .collect()
 }
 
+/// The first symbolic link among the task's `outputs`, if there is one.
+/// The store holds file contents only, so restoring such an output would leave the link out.
+pub fn linked_output(root: &Path, patterns: &[String]) -> Result<Option<PathBuf>, RunnerError> {
+    for raw in patterns {
+        let pattern = Pattern::parse(raw)?;
+        let start = root.join(&pattern.base);
+        if start.is_symlink() {
+            return Ok(Some(pattern.base));
+        }
+        if !start.exists() {
+            continue;
+        }
+        let walker = WalkBuilder::new(&start)
+            .standard_filters(false)
+            .follow_links(false)
+            .build();
+        for entry in walker {
+            let entry = entry.map_err(|error| RunnerError::Unreadable {
+                path: start.clone(),
+                message: error.to_string(),
+            })?;
+            if !entry.path_is_symlink() {
+                continue;
+            }
+            let tail = entry.path().strip_prefix(&start).unwrap_or(entry.path());
+            let relative = pattern.base.join(tail);
+            if matches(&pattern, &relative) {
+                return Ok(Some(relative));
+            }
+        }
+    }
+    return Ok(None);
+}
+
 /// Removes whatever the task's `outputs` name, so a restore leaves exactly
 /// what was recorded and not a stale file from some earlier build beside it.
 pub fn clear_outputs(root: &Path, patterns: &[String]) -> Result<(), RunnerError> {
@@ -284,6 +318,27 @@ mod tests {
 
     fn strings(raw: &[&str]) -> Vec<String> {
         raw.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_found_only_among_the_declared_outputs() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "dist/app.js", "app");
+        write(dir.path(), "node_modules/real/index.js", "real");
+        std::os::unix::fs::symlink("real", dir.path().join("node_modules/linked")).unwrap();
+
+        for clean in ["dist", "dist/**", "*.txt"] {
+            assert_eq!(linked_output(dir.path(), &strings(&[clean])).unwrap(), None);
+        }
+
+        std::os::unix::fs::symlink("app.js", dir.path().join("dist/latest.js")).unwrap();
+        for linked in ["dist", "dist/**"] {
+            assert_eq!(
+                linked_output(dir.path(), &strings(&[linked])).unwrap(),
+                Some(PathBuf::from("dist/latest.js"))
+            );
+        }
     }
 
     #[test]

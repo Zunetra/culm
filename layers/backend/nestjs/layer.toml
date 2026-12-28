@@ -5,6 +5,9 @@ category = "backend"
 requires = ["toolchain/node-pnpm", "quality/eslint"]
 default = false
 
+[build]
+outputs = ["dist"]
+
 # {{pkg_target}} and {{app_dir}} are the layout's own answer to how many
 # application layers the selection holds, per docs/CONTEXT.md decision 23: a
 # workspace holding just this one backend gets a real root package.json with

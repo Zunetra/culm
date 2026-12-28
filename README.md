@@ -16,16 +16,17 @@
   <a href="./LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-green.svg"/></a>
   <img alt="Rust 2024" src="https://img.shields.io/badge/rust-edition%202024-orange.svg"/>
   <a href="https://crates.io/crates/culm"><img alt="crates.io" src="https://img.shields.io/crates/v/culm.svg"/></a>
-  <img alt="Status pre-alpha" src="https://img.shields.io/badge/status-pre--alpha-lightgrey.svg"/>
+  <img alt="Status released" src="https://img.shields.io/badge/status-released-016630.svg"/>
   <img alt="Layers 39" src="https://img.shields.io/badge/layers-39-016630.svg"/>
 </p>
 
-> **Status: pre-alpha.** culm is on [crates.io](https://crates.io/crates/culm),
+> **Status: released.** culm is on [crates.io](https://crates.io/crates/culm),
 > so `cargo install culm` is all it takes; the whole path is walked
 > through step by step in [Your first workspace](#-your-first-workspace).
-> The scaffolder is the most complete half. The runner works and caches,
-> but is in its r0.2 checkpoint: two weeks of real use before anything
-> else is built on it, so treat it as experimental.
+> The scaffolder is the most complete half. The task runner works and
+> caches, but it is newer and still experimental until its r0.2
+> checkpoint closes: two weeks of real use before anything else is built
+> on it.
 
 **culm** (pronounced *kulm*) is the stalk of a grain plant, the
 structure the grain grows on. Four characters, plain ASCII: the folder,
@@ -702,10 +703,10 @@ persistent = true                   # a server that never exits
 | --- | --- | --- |
 | `command` | required | The shell command, run in the project's folder |
 | `inputs` | none | Globs, relative to the project. Their contents are part of the cache key. **No inputs means "always affected"** |
-| `outputs` | none | Globs of files the task produces. Stored on a miss, restored on a hit |
+| `outputs` | none | Globs of files the task produces. Stored on a miss, restored on a hit. A task whose outputs hold a symbolic link is run but not cached |
 | `depends_on` | none | `"build"` (same project), `"libs/ui:build"` (a named project), or `"^build"` (every dependency project) |
 | `cache` | `false` | Whether this task is cached at all |
-| `declared_env` | none | Environment variables whose values are part of the key. Nothing else from the environment is |
+| `declared_env` | none | Environment variables whose values are part of the key, by name or by prefix (`VITE_*`). Nothing else from the environment is |
 | `persistent` | `false` | A long-running task, such as a dev server. `--affected` never selects it; `culm run <task>` still runs it. Added in 0.1.1; 0.1.0 ignores it |
 
 **What goes into the cache key:** the task name, the command, the hash
@@ -1155,9 +1156,10 @@ full order is in [docs/DEPLOY.md](docs/DEPLOY.md#changing-the-payload).
 
 | Workflow | Runs | What it proves |
 | --- | --- | --- |
-| [`ci.yml`](.github/workflows/ci.yml) | Every push and pull request | Formatting, clippy, tests, `cargo deny`, `cargo audit`, `cargo publish --dry-run`, a release build, and tests on macOS and Windows |
+| [`ci.yml`](.github/workflows/ci.yml) | Every push and pull request | Formatting, clippy, tests, `cargo deny` (licenses, sources, bans), `cargo publish --dry-run`, a release build, and tests on macOS and Windows |
+| [`advisories.yml`](.github/workflows/advisories.yml) | Daily | `cargo deny` and `cargo audit` find no security advisory in the locked dependencies |
 | [`templates.yml`](.github/workflows/templates.yml) | Weekly | The shipped layers still scaffold, install, and build against today's framework releases |
-| [`release.yml`](.github/workflows/release.yml) | A `v*.*.*` tag, or by hand | Builds five binaries (Linux x64 and arm64, macOS x64 and arm64, Windows x64), attaches them with `SHA256SUMS` and `installer.sh` to a GitHub release |
+| [`release.yml`](.github/workflows/release.yml) | A `v*.*.*` tag, or by hand | Builds five binaries (Linux x64 and arm64, macOS x64 and arm64, Windows x64), attaches them with `SHA256SUMS` and `installer.sh` to a GitHub release, then publishes the crate to crates.io |
 
 **Cutting a release, step by step:**
 
@@ -1168,20 +1170,20 @@ full order is in [docs/DEPLOY.md](docs/DEPLOY.md#changing-the-payload).
    git tag -s v0.1.2 -m "v0.1.2"
    git push origin v0.1.2
    ```
-   This alone builds the binaries and creates the GitHub release. It
-   publishes nothing to any registry.
-3. To publish, open **Actions → release → Run workflow**, choose the tag,
-   and set `publish` to `crates`, `npm`, `homebrew`, or `all`. Each
-   channel needs its secret set in the repository first:
+   This checks that the tag matches `Cargo.toml`, runs the tests, builds
+   the binaries, creates the GitHub release, and publishes to crates.io.
+   crates.io uses trusted publishing, so it needs no secret.
+3. To publish to npm or Homebrew, open **Actions → release → Run
+   workflow**, choose the tag, and set `publish` to `npm`, `homebrew`, or
+   `all`. Each needs its secret set in the repository first:
 
    | Channel | Secret |
    | --- | --- |
-   | crates.io | `CARGO_REGISTRY_TOKEN` |
    | npm | `NPM_TOKEN` |
    | Homebrew | `HOMEBREW_TAP_TOKEN`, plus the `zunetra/homebrew-tap` repository |
 
-Publishing is never automatic. A crates.io release cannot be deleted,
-only yanked, so step 3 is deliberate.
+A crates.io release cannot be deleted, only yanked, so pushing the tag is
+the deliberate step.
 
 ## 📦 Distribution
 

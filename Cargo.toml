@@ -24,7 +24,7 @@ blake3 = "1"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29.0"
 dirs = "7.0.0"
-git2 = "0.21"
+git2 = "0.22"
 globset = "0.4"
 ignore = "0.4.33"
 include_dir = "0.7.4"

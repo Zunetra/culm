@@ -5,6 +5,11 @@ category = "frontend"
 requires = ["toolchain/node-pnpm", "quality/eslint"]
 default = false
 
+[build]
+outputs = ["dist"]
+inputs = [".env", ".env.local", ".env.production", ".env.production.local"]
+env = ["VITE_*", "NODE_ENV"]
+
 [[merge]]
 strategy = "json-deep"
 target = "{{pkg_target}}"

@@ -32,7 +32,7 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -64,19 +64,15 @@ jobs:
 
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny,cargo-audit
+          tool: cargo-deny
 
-      # Licenses, sources, and advisories, per deny.toml. Every advisory
-      # fails, unsound and unmaintained included.
+      # Licenses, sources, and bans, per deny.toml. Advisories are
+      # advisories.yml's job: a new one appears without any change here, so it
+      # must not turn an unrelated push red.
       - name: Dependency policy
         id: deny
         continue-on-error: true
-        run: cargo deny check
-
-      - name: Security advisories
-        id: audit
-        continue-on-error: true
-        run: cargo audit
+        run: cargo deny check bans licenses sources
 
       # Proves the crate packages: `include` names every file the build
       # needs, `layers/` and `presets/` among them, since `include_dir!`
@@ -96,13 +92,12 @@ jobs:
       - name: Report
         run: |
           fail=0
-          for step in fmt clippy tests deny audit package build; do
+          for step in fmt clippy tests deny package build; do
             case "$step" in
               fmt)     outcome="${{ steps.fmt.outcome }}" ;;
               clippy)  outcome="${{ steps.clippy.outcome }}" ;;
               tests)   outcome="${{ steps.tests.outcome }}" ;;
               deny)    outcome="${{ steps.deny.outcome }}" ;;
-              audit)   outcome="${{ steps.audit.outcome }}" ;;
               package) outcome="${{ steps.package.outcome }}" ;;
               build)   outcome="${{ steps.build.outcome }}" ;;
             esac
@@ -130,7 +125,7 @@ jobs:
         os: [macos-latest, windows-latest]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 

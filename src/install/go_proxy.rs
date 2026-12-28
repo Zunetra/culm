@@ -73,8 +73,7 @@ fn escape(module: &str) -> String {
 }
 
 fn get(url: &str, module: &str) -> Result<String, String> {
-    ureq::get(url)
-        .call()
+    crate::net::with_ipv4_fallback(|agent| agent.get(url).call())
         .map_err(|e| format!("cannot reach the Go proxy for `{module}`: {e}"))?
         .body_mut()
         .read_to_string()

@@ -1,19 +1,11 @@
 {
-  "extends": "./.svelte-kit/tsconfig.json",
+  "extends": "$app/tsconfig",
   "compilerOptions": {
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "paths": {
-      "$lib": ["./lib"],
-      "$lib/*": ["./lib/*"],
       "$app-routes/*": ["./routes/*"]
     }
   },
-  "include": [
-    ".svelte-kit/ambient.d.ts",
-    ".svelte-kit/env.d.ts",
-    ".svelte-kit/non-ambient.d.ts",
-    ".svelte-kit/types/**/$types.d.ts",
-    "**/*"
-  ]
+  "include": ["**/*"]
 }

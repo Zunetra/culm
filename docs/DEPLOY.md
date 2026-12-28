@@ -42,8 +42,8 @@ Every command in this file also runs from the repository root, as
 ## 📦 Releasing culm
 
 Pushing to `develop` or `main` never releases anything. It only runs
-`ci.yml`. A release is two deliberate actions: publishing the crate, and
-pushing a tag.
+`ci.yml`. A release is one deliberate action: pushing a version tag, which
+builds the binaries and publishes the crate.
 
 ### Before every release
 
@@ -62,9 +62,53 @@ pushing a tag.
    cargo publish --dry-run
    ```
 
-### Publish to crates.io
+### Push the tag
 
-From `main`, with a clean working tree:
+```bash
+git checkout main && git pull
+git tag -s v0.1.2 -m "v0.1.2"
+git push origin v0.1.2
+```
+
+The tag must match `Cargo.toml`'s version with a `v` in front. Pushing it
+starts `release.yml`, which:
+
+- fails before building anything if the tag and the version differ, or if
+  formatting, clippy, or the tests fail
+- builds five binaries: Linux x64 and arm64, macOS x64 and arm64,
+  Windows x64
+- creates the GitHub Release with those binaries, `SHA256SUMS`,
+  `installer.sh`, and generated release notes
+- publishes the crate to crates.io once that release exists, through
+  trusted publishing, which swaps GitHub's own identity for a short-lived
+  token, so no secret is stored
+
+Do **not** create the release by hand on GitHub's "New release" page. The
+workflow makes it.
+
+Check it worked: <https://crates.io/crates/culm> shows the new version,
+and `cargo install culm` on another machine installs it.
+
+Afterwards, open the release, choose **Edit**, tick **Set as a
+pre-release** while culm is pre-alpha, and save.
+
+### Publish to the other channels
+
+Open **Actions, release, Run workflow**. Under **Use workflow from**,
+choose the **tag** (not a branch, or every publish job skips itself), set
+`publish`, and run.
+
+| `publish` | Publishes to | Needs |
+| --- | --- | --- |
+| `crates` | crates.io, to retry a failed publish; skipped if the version is already there | Nothing: trusted publishing |
+| `npm` | npm, `culm` plus one package per platform | `NPM_TOKEN` secret, and the `culm` and `@zunetra` names claimed |
+| `homebrew` | the `zunetra/homebrew-tap` formula | `HOMEBREW_TAP_TOKEN` secret, and that repository created |
+| `all` | all three | all of the above |
+
+### Publish to crates.io from your machine
+
+Only needed if GitHub Actions cannot publish. From `main`, with a clean
+working tree:
 
 ```bash
 cargo login            # once per machine, with a token from crates.io/settings/tokens
@@ -79,56 +123,13 @@ set -a && . ./.env && set +a
 cargo publish
 ```
 
-Check it worked: <https://crates.io/crates/culm> shows the new version,
-and `cargo install culm` on another machine installs it.
-
-To publish from GitHub Actions instead, add a `CARGO_REGISTRY_TOKEN`
-repository secret (Settings, Secrets and variables, Actions) and use the
-`publish` input described below. Do one or the other for a given
-version, never both.
-
-### Tag, so the binaries get built
-
-```bash
-git checkout main && git pull
-git tag -s v0.1.2 -m "v0.1.2"
-git push origin v0.1.2
-```
-
-The tag must match `Cargo.toml`'s version with a `v` in front. Pushing it
-starts `release.yml`, which:
-
-- builds five binaries: Linux x64 and arm64, macOS x64 and arm64,
-  Windows x64
-- creates the GitHub Release with those binaries, `SHA256SUMS`,
-  `installer.sh`, and generated release notes
-
-Do **not** create the release by hand on GitHub's "New release" page. The
-workflow makes it.
-
-Afterwards, open the release, choose **Edit**, tick **Set as a
-pre-release** while culm is pre-alpha, and save.
-
-### Publish to the other channels
-
-Open **Actions, release, Run workflow**. Under **Use workflow from**,
-choose the **tag** (not a branch, or every publish job skips itself), set
-`publish`, and run.
-
-| `publish` | Publishes to | Needs |
-| --- | --- | --- |
-| `crates` | crates.io | `CARGO_REGISTRY_TOKEN` secret |
-| `npm` | npm, `culm` plus one package per platform | `NPM_TOKEN` secret, and the `culm` and `@zunetra` names claimed |
-| `homebrew` | the `zunetra/homebrew-tap` formula | `HOMEBREW_TAP_TOKEN` secret, and that repository created |
-| `all` | all three | all of the above |
-
 ### If something goes wrong
 
 | Problem | Fix |
 | --- | --- |
 | Published a broken version to crates.io | `cargo yank --version X.Y.Z`, fix, bump to the next patch, publish again |
-| Pushed a wrong tag, before publishing anything | `git push --delete origin vX.Y.Z && git tag -d vX.Y.Z`, then delete the GitHub Release it created |
-| `release.yml` publish jobs all skipped | The workflow was run from a branch. Run it again from the tag |
+| Pushed a wrong tag, and crates.io does not have the version yet | Cancel the `release` run first, then `git push --delete origin vX.Y.Z && git tag -d vX.Y.Z`, then delete the GitHub Release it created |
+| Every publish job skipped after a manual run | The workflow was run from a branch. Run it again from the tag |
 | `cargo publish` says the version exists | Bump `version` in `Cargo.toml`; a version is never reusable |
 
 ---

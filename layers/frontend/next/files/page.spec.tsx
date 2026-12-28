@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import IndexPage from "@/app/page";
 
+const projectName = "{{project_name}}";
+
 // Plain vitest matchers rather than jest-dom, so the test needs no setup file
 // and no extra dependency to say the same thing.
 // Testing Library registers its own cleanup only when a global afterEach
@@ -15,7 +17,7 @@ describe("the entry page", () => {
   it("names the application", () => {
     render(<IndexPage />);
 
-    expect(screen.getByRole("heading").textContent).toContain("{{project_name}}");
+    expect(screen.getByRole("heading").textContent).toContain(projectName);
   });
 
   // The unconfigured case is the one a new checkout is actually in, so it is

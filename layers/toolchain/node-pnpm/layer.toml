@@ -38,6 +38,11 @@ type = "module"
 # visible in the workspace rather than a default nobody knows about. Because
 # of it, this file is written for every JS workspace, not only a monorepo:
 # a settings-only `pnpm-workspace.yaml` is valid for a single package.
+#
+# `strictDepBuilds = false` keeps pnpm from failing an install because it
+# blocked a dependency's install script. The scripts stay blocked; pnpm only
+# warns. Left strict, one such package anywhere in the tree stops `culm new`
+# partway through.
 [[merge]]
 strategy = "yaml-list"
 target = "pnpm-workspace.yaml"
@@ -45,6 +50,7 @@ target = "pnpm-workspace.yaml"
 packages = ["{{workspace_glob}}"]
 [merge.scalars]
 minimumReleaseAge = 4320
+strictDepBuilds = false
 
 [[merge]]
 strategy = "line-block"

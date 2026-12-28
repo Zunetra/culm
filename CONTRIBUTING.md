@@ -417,7 +417,7 @@ A bug fix comes with the regression test that would have caught it.
 
 ## CI
 
-Two workflows, and the split is deliberate.
+Three workflows for checks, and the split is deliberate.
 
 **[`ci.yml`](.github/workflows/ci.yml)** runs on every push to `main` and
 `develop` and on every pull request: `cargo fmt --check`, `cargo clippy
@@ -432,6 +432,10 @@ that culm assembles what the manifests describe.
 manifests still describe reality. It scaffolds each application-emitting
 layer, installs, builds, and tests it. Weekly on a cron, plus on demand
 as the manual verification gate for a new or re-harvested layer.
+
+**[`advisories.yml`](.github/workflows/advisories.yml)** checks the
+locked dependencies for security advisories every day. It is not part of
+`ci.yml`, because a new advisory is not a fault in the change being pushed.
 
 Nothing in `ci.yml` can stand in for `templates.yml`, and a red weekly
 run opens a single `template-drift` issue rather than one per week.
